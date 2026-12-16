@@ -209,6 +209,14 @@ under `.agents/skills/`. Their licences:
 - Text: `licenses/agency-agents-MIT.txt`
 - Use: the optional `./bin/tpl agency` command; no agents are installed.
 
+## headless-wayland-harness
+
+- Source: <https://github.com/tidynest/headless-wayland-harness>
+- Licence: MIT, Copyright (c) 2026 Eric Jingryd
+- Text: `tools/headless-wayland-harness/LICENSE`
+- Use: `./bin/tpl open --headless` and `./bin/tpl headless` run the built app in
+  an isolated headless Sway session on Wayland; the source is fetched at setup.
+
 ## Freebuff
 
 - Source: <https://github.com/CodebuffAI/freebuff>

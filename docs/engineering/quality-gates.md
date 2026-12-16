@@ -89,6 +89,10 @@ checks cover:
 - C65 runs `tests/path.sh`. It runs the README seven-phase command sequence
   in a fresh child repository, from `start` through `retro`, and fails when a
   phase command, approval or artefact is missing.
+- C68 runs `tests/headless-wayland.sh`. It proves the pinned headless Wayland
+  harness, the Wayland-only idempotent setup in init, the built app launch in
+  an isolated headless Sway sandbox, virtual pointer and keyboard forwarding,
+  and fail-closed licence and moved-cache handling.
 
 ## Rules
 

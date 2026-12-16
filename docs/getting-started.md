@@ -30,7 +30,9 @@ agent: **initialize this repository**. It will:
    `config/project.env`;
 4. run `scripts/init-repo.sh` to rewrite the repository identity and, with
    `gh`, create the five labels and enable issues. Without `gh` it does the
-   local edits and reports the GitHub steps as pending;
+   local edits and reports the GitHub steps as pending. On a Wayland session
+   it also sets up the pinned headless Sway harness
+   ([agents/wayland-harness.md](agents/wayland-harness.md)) for UI checks.
 5. follow the `setup-matt-pocock-skills` skill once to complete the GitHub
    tracker, the label mapping and the domain docs;
 6. run `./bin/tpl check`;

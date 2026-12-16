@@ -25,6 +25,11 @@ The canonical checkout is current; no other build is running.
    command line, not by name patterns that could match other programs.
 3. Confirm the new process is alive and read its log for startup errors.
 4. Report the command, PID, log path and result.
+5. On Wayland, to check the UI without touching the host cursor or focus, run
+   `./bin/tpl open --headless` instead: warm build, then `RUN_CMD` inside an
+   isolated headless Sway sandbox with virtual pointer and keyboard. Drive it
+   with `./bin/tpl headless shot|click|key|type|status|stop`. Read
+   `docs/agents/wayland-harness.md`.
 
 ## Verification
 

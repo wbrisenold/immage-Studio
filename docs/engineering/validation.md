@@ -5,8 +5,8 @@ numbered in `scripts/validate.sh`; `./bin/tpl check` runs them all. A row is
 **Verified** when its check passed on a commit that contains the code it
 describes, or when the command in its evidence returns the stated result.
 
-Last local run: 2026-12-11, Linux x86_64: `./bin/tpl check` passed; the script
-prints the current count. Linters: `shellcheck` and `actionlint` are not
+Last local run: 2026-12-16, Linux x86_64 (Wayland): `./bin/tpl check` passed;
+the script prints the current count. Linters: `shellcheck` and `actionlint` are not
 installed on this verification host. CI runs `shellcheck` and a checksummed
 `actionlint` on Linux. The workflow declares a Linux and macOS matrix; the
 macOS job has not run yet, so it is not evidence (G-04).
@@ -54,6 +54,7 @@ macOS job has not run yet, so it is not evidence (G-04).
 | Harness detection | Verified | C63: `tests/harness.sh` proves flag, `AGENT_HARNESS` and marker precedence, an ambiguous directory-only case, a declined install that writes nothing, a consented install that writes the matching hook, and no restart or kill |
 | Pinned research tool | Verified | C62: `tests/research.sh` proves the pinned last30days copy, MIT licence, wrapper and prerequisites; a fixture brief passes; a missing engine and a failed run fail visibly; no `.agents` skill or installer is used |
 | One concern flow | Verified | C48: `./bin/tpl concern` records the concern, sets the phase, and prints Grill With Docs → To Spec → To Tickets → Implement → Retro in order; a fresh project finishes setup first |
+| Headless Wayland UI harness | Verified | C68: `tests/headless-wayland.sh` proves the pinned `tidynest/headless-wayland-harness` commit and MIT licence, Wayland-only setup in init, fetch/build/link, idempotence, fail-closed moved cache and bad licence, `open --headless` running `RUN_CMD` in the sandbox, virtual pointer and keyboard forwarding to `hgui`, stop and empty `RUN_CMD`. Live smoke on Wayland launched a built GTK app, reported seat capabilities 3, accepted virtual click/type/key and saved a screenshot; the host cursor and focus were not touched |
 | GitHub Actions valid | Linux verified | C12; run 48708918601 passed on Linux. The two-OS matrix is in the working tree and has not run; macOS is G-04 |
 | No container workflow | Verified | C05 |
 | No secrets in tree | Verified | C06 |
@@ -216,6 +217,7 @@ the smoke build and the gate.
 | 2026-12-11 | local, Linux x86_64 | 45 passed, 0 failed; Context Mode `setup` now writes the verified wrapper and `claude-code` hooks |
 | 2026-12-11 | GitHub Actions 48708484242 | success at `57fa8aa`, Context Mode route and docs |
 | 2026-12-11 | local, Linux x86_64 | readiness pass: truth, harness and trust; the count is printed by the script |
+| 2026-12-16 | local, Linux x86_64 (Wayland) | Headless Wayland harness: pinned setup, live GTK sandbox smoke (seat-caps 3, virtual click/type/key, screenshot), full gate green |
 
 `./bin/tpl check` prints `N checks passed, 0 failed` and exits non-zero on any
 failure. The GitHub workflow runs the same script on every push and pull

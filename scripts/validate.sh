@@ -1058,5 +1058,26 @@ else
   printf '     %s\n' "$(tail -5 "$tmpdir/path.log")"
 fi
 
+# C68 headless Wayland harness: pinned fetch, Wayland-only init setup, built app sandbox
+if [ ! -f scripts/headless-wayland.sh ] || [ ! -f tests/headless-wayland.sh ]; then
+  skip "C68 headless Wayland harness (removed)"
+else
+  hw_bad=0
+  for f in tools/headless-wayland-harness/PIN tools/headless-wayland-harness/LICENSE \
+    tools/headless-wayland-harness/README.md scripts/headless-wayland.sh \
+    tests/headless-wayland.sh; do
+    [ -s "$f" ] || { printf '     missing %s\n' "$f"; hw_bad=1; }
+  done
+  [ -x scripts/headless-wayland.sh ] || { printf '     wrapper is not executable\n'; hw_bad=1; }
+  [ -x tests/headless-wayland.sh ] || { printf '     test is not executable\n'; hw_bad=1; }
+  grep -q 'headless-wayland-harness' THIRD_PARTY_NOTICES.md || { printf '     THIRD_PARTY_NOTICES lacks the harness credit\n'; hw_bad=1; }
+  if [ "$hw_bad" -eq 0 ] && tests/headless-wayland.sh >"$tmpdir/headless-wayland.log" 2>&1; then
+    ok "C68 headless Wayland harness"
+  else
+    bad "C68 headless Wayland harness"
+    [ -s "$tmpdir/headless-wayland.log" ] && printf '     %s\n' "$(tail -5 "$tmpdir/headless-wayland.log")"
+  fi
+fi
+
 printf '\n%s checks passed, %s failed, %s skipped\n' "$pass" "$fail" "$skipped"
 [ "$fail" -eq 0 ]

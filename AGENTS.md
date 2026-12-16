@@ -19,7 +19,9 @@ When the user says to initialize this repository, do these in order:
 1. Read `docs/agents/` and `docs/engineering/agent-policy.md`.
 2. Write `config/project.env` for the project's toolchain. Keep it out of Git.
 3. Run `scripts/init-repo.sh`. It creates the five triage labels and turns on
-   issues. For a blank project, run `scripts/init-repo.sh --blank`; it also
+   issues. On a Wayland session it also sets up the pinned headless Sway
+   harness for UI checks (`docs/agents/wayland-harness.md`). For a blank
+   project, run `scripts/init-repo.sh --blank`; it also
    empties the README and removes the template credits.
 4. Read `.agents/skills/setup-matt-pocock-skills/SKILL.md` and follow it once.
    It completes the GitHub tracker, the five labels and the domain docs. Keep
@@ -198,7 +200,8 @@ not happen.
 | `./bin/tpl build-clean` | Clean build, only when asked |
 | `./bin/tpl build-release` | Release build |
 | `./bin/tpl run` | Launch the application |
-| `./bin/tpl open` | Warm build, then launch |
+| `./bin/tpl open` | Warm build, then launch (`--headless`: isolated Wayland sandbox) |
+| `./bin/tpl headless` | Set up or drive the built app in a headless Sway session |
 | `./bin/tpl test` | Run tests |
 | `./bin/tpl lint` | Run linters |
 | `./bin/tpl format` | Format sources |
@@ -228,6 +231,10 @@ launch the application that contains them. Never open an older installed
 build. Stop only the stale instance. If launching is impossible, give the
 exact verified command and say you did not run it. Procedure:
 `docs/engineering/build-strategy.md` §Launch and the `launch-latest-app` skill.
+On Wayland, use `./bin/tpl open --headless` and `./bin/tpl headless` to launch
+and drive the built app in an isolated headless Sway sandbox with virtual
+pointer and keyboard input; the host cursor and focus stay untouched. Read
+`docs/agents/wayland-harness.md`.
 
 ## Agent skills
 

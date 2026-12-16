@@ -44,3 +44,9 @@ which cache was suspected and why.
    not run.
 
 `scripts/launch.sh` implements these steps for `RUN_CMD`.
+
+On Wayland, `./bin/tpl open --headless` runs the same warm build and starts
+`RUN_CMD` inside an isolated headless Sway session with virtual pointer and
+keyboard input. Drive it with
+`./bin/tpl headless shot|click|key|type|stop`; see
+`docs/agents/wayland-harness.md`.

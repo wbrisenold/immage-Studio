@@ -22,6 +22,12 @@ it. The RTK ownership rule has its own fixture in check C40.
 the three start docs agree. It also proves a missing phase, extra phase, trigger
 or link fails. Check C61 runs it.
 
+`headless-wayland.sh` tests the pinned headless Sway harness offline: the pin,
+licence and Wayland-only setup, fetch and install, idempotence, fail-closed
+moved cache and bad licence, `open --headless` running `RUN_CMD` in the
+sandbox, pointer and keyboard forwarding, stop and empty `RUN_CMD`. Check C68
+runs it; a live Wayland smoke is manual.
+
 `session-hook.sh` tests the opt-in session-start installer offline: it adds
 the bounded hook, preserves foreign hooks, is idempotent, removes only its own
 entry, and returns 0 when the status command fails or is slow. Check C60 runs

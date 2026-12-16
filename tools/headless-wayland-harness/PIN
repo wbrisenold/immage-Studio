@@ -1,0 +1,7 @@
+name: headless-wayland-harness
+source: https://github.com/tidynest/headless-wayland-harness
+commit: 0096b1bc9178d3f74b17c8a69f3ff4f01980cacf
+pinned: 2026-12-16
+upstream-path: .
+fetch: git clone at the pinned commit into tools/headless-wayland-harness/.cache/upstream, then run upstream install.sh
+licence: MIT (tools/headless-wayland-harness/LICENSE)

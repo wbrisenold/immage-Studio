@@ -13,6 +13,7 @@ Start with the shortest page that answers your question.
 | Agent instructions and routing | [agents/routing.md](agents/routing.md) |
 | The Pilot: start, phase, resume | [agents/pilot.md](agents/pilot.md) |
 | Session and skill hooks | [agents/hooks.md](agents/hooks.md) |
+| Headless Wayland UI harness | [agents/wayland-harness.md](agents/wayland-harness.md) |
 | Try the template locally | [../scripts/demo.sh](../scripts/demo.sh) |
 | Ralph: bounded ticket loop | [automation/ralph.md](automation/ralph.md) |
 | Status and what is still missing | [engineering/readiness.md](engineering/readiness.md) |

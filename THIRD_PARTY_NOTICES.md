@@ -102,6 +102,20 @@ BUSL-1.1. See <https://github.com/rtk-ai/rtk>.
   keeps a local cache under `tools/`, not `.agents`, so no skill loader reads
   it. No installer runs. The cache is ignored by Git.
 
+## headless-wayland-harness (pinned copy)
+
+- Source: <https://github.com/tidynest/headless-wayland-harness>
+- Fetched at setup into `tools/headless-wayland-harness/.cache/upstream/`,
+  pinned in `tools/headless-wayland-harness/PIN` at commit
+  `0096b1bc9178d3f74b17c8a69f3ff4f01980cacf`
+- Licence: MIT, Copyright (c) 2026 Eric Jingryd
+- Text: `tools/headless-wayland-harness/LICENSE`
+- Use: `./bin/tpl open --headless` and `./bin/tpl headless` run the built app
+  in an isolated headless Sway session with virtual pointer and keyboard
+  input. Setup fetches the source at the pin, checks the commit, clean status
+  and MIT licence, builds `vp` and links `hgui` into `~/.local/bin`. The cache
+  is ignored by Git.
+
 ## Support the upstream projects
 
 Freebuff is free and ad-funded. On 2026-12-10 it had no official donation page;

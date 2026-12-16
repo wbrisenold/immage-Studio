@@ -49,3 +49,4 @@ debug/
 .claude/tsc-cache/
 .codex/hooks/state/
 tools/last30days/.cache/
+tools/headless-wayland-harness/.cache/

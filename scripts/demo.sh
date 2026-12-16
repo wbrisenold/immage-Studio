@@ -2,6 +2,7 @@
 # Local trial: copy the template to a temp child, start the Pilot, run the child gate.
 # No GitHub writes, no push. The demo folder is kept for inspection.
 set -euo pipefail
+export HEADLESS_WAYLAND_AUTOSETUP=0
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 project="$work/project"

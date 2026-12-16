@@ -134,6 +134,8 @@ beginner and an experienced user.
    triage labels and the domain docs. It runs `./bin/tpl check` last.
 
 Initialization is idempotent; running it twice changes nothing that exists.
+On a Wayland session, `scripts/init-repo.sh` also sets up the pinned headless
+Sway harness for UI checks; see [docs/agents/wayland-harness.md](docs/agents/wayland-harness.md).
 The first milestone is a clean Pilot start and Grill. Adoption proof is one
 checked change in an outside user's repository, not a star count or a release.
 
@@ -164,12 +166,34 @@ skip). It does not create a GitHub repository and does not push.
 ./bin/tpl agency    # find or install agency-agents as Freebuff skills
 ./bin/tpl skill-hooks # merge the optional skill activation hooks
 ./bin/tpl hooks     # install the local pre-push guard
+./bin/tpl open --headless # build and run in an isolated headless Sway sandbox
+./bin/tpl headless  # drive the sandbox: shot, click, key, type, stop
 ./bin/tpl help      # every command, one line each
 ```
 
 On a fresh repository no toolchain is configured yet: `build` says so and the
 gate passes. Choose a language in `config/project.env` (see
 `config/project.env.example`) and the same commands drive it.
+
+## Headless Wayland UI
+
+On a Wayland session, `scripts/init-repo.sh` sets up the pinned
+[tidynest/headless-wayland-harness](https://github.com/tidynest/headless-wayland-harness)
+with a persistent virtual pointer and virtual keyboard. The built app then runs
+in an isolated headless Sway compositor, so the host cursor, focus and
+workspaces stay untouched:
+
+```bash
+./bin/tpl open --headless
+./bin/tpl headless shot /tmp/frame.png
+./bin/tpl headless click 640 400
+./bin/tpl headless type "hello"
+./bin/tpl headless stop
+```
+
+`./bin/tpl headless setup` installs it by hand and `./bin/tpl headless check`
+reports readiness. Full commands and safety rules:
+[docs/agents/wayland-harness.md](docs/agents/wayland-harness.md).
 
 ## How agents use it
 

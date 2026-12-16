@@ -372,6 +372,16 @@ if [ "$blank" -eq 1 ]; then
   "$root/scripts/blank-template.sh" --yes
 fi
 
+if [ -x scripts/headless-wayland.sh ] && [ "${HEADLESS_WAYLAND_AUTOSETUP:-1}" != "0" ]; then
+  if scripts/headless-wayland.sh detect >/dev/null 2>&1; then
+    if wayland_out=$(scripts/headless-wayland.sh setup 2>&1); then
+      printf 'Wayland harness: ready\n'
+    else
+      printf 'Wayland harness: skipped (%s)\n' "$(printf '%s\n' "$wayland_out" | tail -1)" >&2
+    fi
+  fi
+fi
+
 if [ "$gh_ready" -eq 0 ] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
   gh_ready=1
 fi

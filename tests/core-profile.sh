@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Core profile: a derived child removes the extra layers and still passes the gate.
 set -euo pipefail
+export HEADLESS_WAYLAND_AUTOSETUP=0
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
