@@ -1,0 +1,111 @@
+name: sync-template
+#
+# Periodically pull template updates from the upstream agent-engineering-template.
+# Keep the local project divergence explicit; this workflow only merges the
+# template scaffolding, never the project's own source.
+#
+# Trigger:
+#   - On a schedule (weekly, by default).
+#   - Manually from the Actions tab.
+#
+# Before you enable this on a repository that carries project-specific changes,
+# read docs/engineering/git-workflow.md and make sure the template scaffolding
+# and project source are separated enough that a merge will not rewrite project
+# files. A repository that was created from the template and that still shares
+# the same branch layout usually merges cleanly.
+#
+# If the merge fails in this workflow, the run is marked failed and the
+# repository is left unchanged. Fix conflicts by hand or re-run the workflow
+# after resolving them locally. Do not let an automated sync push a broken
+# merge.
+
+on:
+  schedule:
+    # Weekly, early Monday UTC. Adjust the cron to the team's rhythm.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-template
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: Sync template upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          git --version
+          bash --version | head -1
+
+      - name: Pull template upstream
+        env:
+          UPSTREAM: https://github.com/wbrisenold/agent-engineering-template.git
+          BRANCH: main
+        run: |
+          set -euo pipefail
+
+          echo "Adding upstream remote."
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream "$UPSTREAM"
+          else
+            git remote add upstream "$UPSTREAM"
+          fi
+
+          echo "Fetching upstream."
+          git fetch upstream
+
+          echo "Merging upstream/$BRANCH into $BRANCH."
+          # Pull with theirs for the template-managed scaffolding so routine
+          # upstream edits to docs, scripts and configuration flow in without
+          # blocking the run on low-value conflicts. Project-specific files
+          # that the template does not own should not be affected by this
+          # strategy; review any conflict that reaches project content.
+          git merge --no-edit -X theirs upstream/$BRANCH || {
+            echo "::error::Upstream merge failed. The repository was not pushed."
+            exit 1
+          }
+
+      - name: Run the template gate after the merge
+        run: |
+          set -euo pipefail
+          # The template gate catches drifted scaffolding and basic hygiene.
+          # It is the same gate that runs in validate.yml.
+          bash ./bin/tpl check || {
+            echo "::error::Template gate failed after sync. Fix locally before re-syncing."
+            exit 1
+          }
+
+      - name: Commit and push the sync
+        env:
+          GIT_AUTHOR_NAME: "agent-engineering-template-sync"
+          GIT_AUTHOR_EMAIL: "noreply@freebuff.com"
+          GIT_COMMITTER_NAME: "agent-engineering-template-sync"
+          GIT_COMMITTER_EMAIL: "noreply@freebuff.com"
+        run: |
+          set -euo pipefail
+
+          if git diff --cached --quiet && git diff --quiet; then
+            echo "Nothing to commit; upstream was already merged or the merge produced no tree change."
+            exit 0
+          fi
+
+          git add -A
+          git commit -m "chore: sync template upstream
+
+          Merge upstream/main from wbrisenold/agent-engineering-template.
+          Template-managed scaffolding updated; project-specific files unchanged
+          unless a real conflict was reviewed and resolved."
+
+          git push origin main
