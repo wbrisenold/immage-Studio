@@ -24,7 +24,7 @@ run_in() {
 
 repo="$work/child"
 mkdir -p "$repo"
-(cd "$root" && tar --exclude=.git -cf - .) | tar -xf - -C "$repo"
+(cd "$root" && tar -X "$root/scripts/template-excludes" -cf - .) | tar -xf - -C "$repo"
 rm -f "$repo/docs/automation/state.md"
 git -C "$repo" init -q
 git -C "$repo" add -A

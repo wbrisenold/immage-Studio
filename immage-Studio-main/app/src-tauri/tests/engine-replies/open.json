@@ -1,0 +1,23 @@
+[
+ {
+  "label": "3 open / open",
+  "reply": {
+   "edited": false,
+   "fresh": true,
+   "height": 48,
+   "imgid": 1,
+   "ldr": true,
+   "look": null,
+   "look_amount": 100.0,
+   "ms": 0.0,
+   "ok": true,
+   "orientation": 0,
+   "pipeless": false,
+   "raw": false,
+   "sensor": null,
+   "sensor_height": 48,
+   "sensor_width": 64,
+   "width": 64
+  }
+ }
+]

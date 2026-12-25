@@ -10,7 +10,7 @@ mkdir -p "$project" "$work/bin"
 printf '#!/bin/sh\nexit 1\n' >"$work/bin/gh"
 chmod +x "$work/bin/gh"
 
-(cd "$root" && tar --exclude=.git --exclude=docs/automation/state.md --exclude=evals/results -cf - .) |
+(cd "$root" && tar -X "$root/scripts/template-excludes" -cf - .) |
   (cd "$project" && tar -xf -)
 cd "$project" || exit 1
 git init -q

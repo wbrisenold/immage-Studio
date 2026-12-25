@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks, createRequire } from 'node:module';
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const require=createRequire(new URL('../app/package.json',import.meta.url));
+const {transformSync}=await import(require.resolve('rolldown/experimental'));
+const data=source=>'data:text/javascript,'+encodeURIComponent(source);
+registerHooks({
+  resolve(spec,ctx,next) {
+    if(spec==='@tauri-apps/api/core')return {url:data('export const invoke=(...args)=>globalThis.aiInvoke(...args)'),shortCircuit:true};
+    if(ctx.parentURL?.endsWith('/batchPaste.ts')&&spec==='./session')return {url:data('export class Session {}; export const instanceKey=()=>{}, mapOpOf=()=>{};'),shortCircuit:true};
+    if(ctx.parentURL?.endsWith('/batchPaste.ts')&&spec==='./pasteDefaults')return {url:data('export const filterValuesForPhoto=v=>v;'),shortCircuit:true};
+    if (spec === './i18n') {
+      return { url: data('export const t = key => key;'), shortCircuit: true };
+    }
+    if (ctx.parentURL?.endsWith('/batchPaste.ts') && spec === './library') {
+      return { url: data('export const usableLensLabel = () => { throw Error("Lens metadata is unavailable in this fixture"); };'), shortCircuit: true };
+    }
+    if(spec==='./manifest')return {url:data('export const CONVERSIONS=[], LOCAL_CONTROLS=[], TONE_MAPPER_ALL_OPS=new Set(), TM_SIGMOID=0, TM_AGX=1, modules=[], mapOf=new Map(), routeForNegative=v=>v;'),shortCircuit:true};
+    if(spec.startsWith('.')&&!/\.[jt]sx?$/.test(spec))for(const ext of ['.ts','.tsx']) {
+      const u=new URL(spec+ext,ctx.parentURL);if(existsSync(fileURLToPath(u)))return next(u.href,ctx);
+    }
+    return next(spec,ctx);
+  },
+  load(url,ctx,next) {
+    if(!url.startsWith('file:')||!url.endsWith('.ts'))return next(url,ctx);
+    return {format:'module',source:transformSync(fileURLToPath(url),readFileSync(fileURLToPath(url),'utf8')).code,shortCircuit:true};
+  }
+});
+const {recalculateAiMasks,validateAiPaste}=await import('../app/src/batchPaste.ts');
+const paths=[{hole:false,points:[[0,0,0,0,0,0],[1,0,1,0,1,0],[0,1,0,1,0,1]]}];
+const make=shape=>({values:{exposure:1},masks:[{name:'renamed',invert:true,opacity:35,hidden:true,refine:{feather:22,blur:2,detail:.1,contrast:.2},values:{l_exposure:.5},shapes:[shape,{type:'gradient',x:.2,y:.3,angle:40,width:.5}]}]});
+
+test('semantic and depth components select their own models and retain mask settings',async()=>{
+  for(const kind of ['subject','sky','people','water','vegetation','mountains','ground','architecture','artificial_ground','depth']) {
+    const calls=[];globalThis.aiInvoke=async(cmd,args)=>{calls.push({cmd,args});return cmd==='ai_mask'?paths:undefined;};
+    const clip=make({type:'object',paths:[],mode:'subtract',feather:.03,...(kind==='depth'?{depth:[.2,.7]}:{ai:{kind,inset:false,backdrop:false}})});
+    const result=await recalculateAiMasks(clip);
+    const model=kind==='depth'?'mask-depth-da2-small':kind==='subject'?'mask-subject-birefnet-lite':'mask-scene-segformer-b2';
+    assert.equal(calls[0].args.id,model);assert.equal(calls[1].cmd,'ai_mask');assert.equal(calls[1].args.kind,kind);
+    if(kind==='depth')assert.deepEqual(calls[1].args.range,[.2,.7]);
+    assert.equal(calls[1].args.pixels,kind==='depth'?null:true,'pixels for every kind but depth');
+    const expected=structuredClone(clip);expected.masks[0].shapes[0].paths=paths;assert.deepEqual(result,expected);
+    assert.deepEqual(clip.masks[0].shapes[0].paths,[],'clipboard remains immutable');
+  }
+});
+test('object prompts replay and backdrop is regenerated while its off setting survives',async()=>{
+  const calls=[];const backdrop={range:[.1,.2,.3,.4],paths,plain:paths};
+  globalThis.aiInvoke=async(cmd,args)=>{calls.push({cmd,args});return cmd==='ai_object'?{paths,backdrop}:undefined;};
+  const ai={kind:'object',points:[[.3,.4,1],[.8,.6,0]],box:[.2,.1,.9,.8],inset:true,backdrop:true};
+  const clip=make({type:'object',paths:[],ai,backdrop:{range:[0,0,0,0],paths:[],off:true}});
+  const result=await recalculateAiMasks(clip);
+  assert.deepEqual(calls[1],{cmd:'ai_object',args:{points:ai.points,box:ai.box,inset:true,backdrop:true,pixels:true}});
+  assert.deepEqual(result.masks[0].shapes[0].backdrop,{...backdrop,off:true});
+});
+test('a backdrop found on the target keeps its stored pixels beside it, and the source\'s off setting',async()=>{
+  const pixels={entry:'mask-new.png',width:64,height:48,bpc:8,producer:'sam'};
+  const backdrop={range:[.1,.2,.3,.4],paths,plain:paths};
+  globalThis.aiInvoke=async cmd=>cmd==='ai_object'?{paths,backdrop,pixels}:undefined;
+  const ai={kind:'object',points:[[.5,.5,1]],inset:true,backdrop:true};
+  const clip=make({type:'object',paths:[],ai,pixels:{entry:'mask-src.png',width:64,height:48,bpc:8,producer:'sam'},feather:0,
+                   backdrop:{range:[0,0,0,0],paths:[],off:true}});
+  const shape=(await recalculateAiMasks(clip)).masks[0].shapes[0];
+  assert.deepEqual(shape.pixels,pixels);assert.equal(shape.feather,0);
+  assert.deepEqual(shape.backdrop,{...backdrop,off:true});
+});
+test('pasted AI masks take the target\'s own stored pixels, with no feather',async()=>{
+  const pixels={entry:'mask-new.png',width:64,height:48,bpc:8,producer:'sam'};
+  const old={entry:'mask-src.png',width:64,height:48,bpc:8,producer:'sam'};
+  for(const [cmd,ai] of [['ai_object',{kind:'object',points:[[.3,.4,1]],inset:true,backdrop:false}],['ai_mask',{kind:'sky',inset:true,backdrop:false}]]) {
+    const calls=[];globalThis.aiInvoke=async(c,args)=>{calls.push({cmd:c,args});return c===cmd?{paths,backdrop:null,pixels}:undefined;};
+    const clip=make({type:'object',paths:[],ai,pixels:old,feather:0,missing:true});
+    const shape=(await recalculateAiMasks(clip)).masks[0].shapes[0];
+    assert.equal(calls[1].args.pixels,true);
+    assert.deepEqual(shape.pixels,pixels,'the target\'s entry, not the source\'s');
+    assert.equal(shape.feather,0);assert.equal('missing' in shape,false);assert.deepEqual(shape.paths,paths);
+  }
+  // a copied pixel mask (pixels: null, as Copy Settings leaves it) keeps its feather on the target
+  globalThis.aiInvoke=async c=>c==='ai_mask'?{paths,backdrop:null,pixels}:undefined;
+  const kept=(await recalculateAiMasks(make({type:'object',paths:[],ai:{kind:'sky',inset:true,backdrop:false},pixels:null,feather:.02}))).masks[0].shapes[0];
+  assert.deepEqual(kept.pixels,pixels);assert.equal(kept.feather,.02);
+  // a traced source's feather is a path border: a pixel reply starts at 0
+  const fresh=(await recalculateAiMasks(make({type:'object',paths:[],ai:{kind:'sky',inset:true,backdrop:false},feather:.03}))).masks[0].shapes[0];
+  assert.equal(fresh.feather,0);
+  // a reply without pixels (a backdrop, or no sidecar write) is traced paths with the default feather
+  globalThis.aiInvoke=async c=>c==='ai_mask'?{paths,backdrop:null,pixels:null}:undefined;
+  const traced=(await recalculateAiMasks(make({type:'object',paths:[],ai:{kind:'sky',inset:true,backdrop:false},pixels:old,feather:0}))).masks[0].shapes[0];
+  assert.equal('pixels' in traced,false);assert.equal('feather' in traced,false);
+});
+test('legacy rejection, no-op clips, empty selections and inference errors',async()=>{
+  assert.throws(()=>validateAiPaste(make({type:'object',paths})),/recreate it on the source/);
+  globalThis.aiInvoke=()=>{throw Error('unexpected inference');};
+  assert.deepEqual(await recalculateAiMasks({values:{},masks:[]}),{values:{},masks:[]});
+  const clip=make({type:'object',paths,ai:{kind:'sky',inset:true,backdrop:false}});
+  globalThis.aiInvoke=async cmd=>cmd==='ai_mask'?[]:undefined;
+  await assert.rejects(recalculateAiMasks(clip),/renamed.*nothing found/);
+  globalThis.aiInvoke=async cmd=>{if(cmd==='ai_mask')throw Error('inference failed');};
+  await assert.rejects(recalculateAiMasks(clip),/renamed.*inference failed/);
+});
+test('a face mask takes its parts to every face of the target and never downloads its model',async()=>{
+  const pixels={entry:'mask-face.png',width:64,height:48,bpc:8,producer:'mask-face-parsing'};
+  const ai={kind:'face',parts:['skin','lips'],points:[[.4,.3,1]],inset:true,backdrop:false};
+  const calls=[];globalThis.aiInvoke=async(cmd,args)=>{calls.push({cmd,args});
+    return cmd==='ai_model_status'?{installed:true,bytes:1,download_bytes:0}:cmd==='ai_face'?{paths,backdrop:null,pixels}:undefined;};
+  const shape=(await recalculateAiMasks(make({type:'object',paths:[],ai,pixels:null,feather:0}))).masks[0].shapes[0];
+  assert.deepEqual(calls.map(c=>c.cmd),['ai_model_status','ai_face']);
+  assert.deepEqual(calls[1].args,{parts:['skin','lips'],points:null,inset:true,pixels:true},'all faces of the target');
+  assert.equal(shape.ai.points,undefined,'the source\'s picked faces are not the target\'s');
+  assert.deepEqual(shape.ai.parts,['skin','lips']);assert.deepEqual(shape.pixels,pixels);
+  calls.length=0;globalThis.aiInvoke=async(cmd,args)=>{calls.push({cmd,args});return cmd==='ai_model_status'?{installed:false,bytes:0,download_bytes:1}:undefined;};
+  await assert.rejects(recalculateAiMasks(make({type:'object',paths:[],ai})),/app\.status\.faceModelMissing/);
+  assert.deepEqual(calls.map(c=>c.cmd),['ai_model_status'],'no ai_model_ensure, no ai_face');
+});
+test('a click picks the nearest face whose enlarged box holds it, as the engine does',async()=>{
+  const {faceAt,faceCenter}=await import('../app/src/masks.ts');
+  const faces=[[.1,.2,.2,.3],[.35,.2,.2,.3],[.8,.7,.05,.05]];
+  faces.forEach((f,k)=>assert.equal(faceAt(faces,...faceCenter(f),1.5),k,'its own center'));
+  assert.equal(faceAt(faces,.32,.35,1.5),0,'between two, the nearer');
+  assert.equal(faceAt(faces,.34,.35,1.5),1,'between two, the nearer');
+  assert.equal(faceAt(faces,.86,.72,1.5),2,'just outside the box');
+  assert.equal(faceAt(faces,.6,.9,1.5),-1,'off every face');
+  assert.equal(faceAt([],.5,.5,1.5),-1);
+});

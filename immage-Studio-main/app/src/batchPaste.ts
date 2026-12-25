@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 the Immage authors
+import type { Clip } from "./CopySettings";
+import { Session, instanceKey, mapOpOf } from "./session";
+import { CONVERSIONS, conversionsOn, routeForNegative, TM_AGX, TM_SIGMOID, TONE_MAPPER_ALL_OPS, mapOf, modules, type Turn } from "./manifest";
+import { filterValuesForPhoto } from "./pasteDefaults";
+import { FACE_MODEL, FACE_MODEL_MISSING, withInstalledModel, withModel } from "./aiModel";
+import { NO_REFINE, type ObjectShape, type Backdrop, type PixelRef, type Mask } from "./masks";
+import { commands, type MetaImage, type PasteUpdate as NativePasteUpdate, type ResetOptions, type Value } from "./commands";
+import { t } from "./i18n";
+import { usableLensLabel } from "./library";
+import { captureMillis } from "./captureTime";
+import type { ModulePresetRef } from "./Presets";
+import type { PresetMetadata } from "./presetMetadata";
+import { SF_PACK_FIELDS, sfId } from "./spektrafilm";
+import { anchored, cameraUsedAutoWB, neutralize, neutralizeNegative, whitePatch, wbConverged, NEGATIVE_WB_REFINEMENTS, WB_REFINEMENTS } from "./wb";
+
+export type PasteTarget = { imgid: number; path: string };
+export type PasteUpdate = NativePasteUpdate & { metadataImage?: MetaImage };
+
+export type PasteOptions = {
+  lens?: { name: string; replace: boolean };
+  metadata?: Omit<PresetMetadata, "lens_override">;
+  modules?: ModulePresetRef[];
+  rawOnly?: boolean;
+};
+
+async function applyPresetMetadata(imgid: number, options: PasteOptions): Promise<boolean> {
+  const { lens, metadata } = options;
+  if (!lens && !metadata) return false;
+  const { image } = await commands.meta(imgid);
+  const { captureTime, ...requested } = metadata ?? {};
+  const fields: Record<string, Value> = {};
+  const current = { ...image.metadata, rating: image.rating, labels: image.labels, location: image.location };
+  for (const [key, value] of Object.entries(requested)) {
+    const existing = current[key as keyof typeof current];
+    if (JSON.stringify(existing) !== JSON.stringify(value) || (key === "rating" && image.rejected)) fields[key] = value as Value;
+  }
+  if (captureTime && captureMillis(captureTime) !== captureMillis(image.exif.datetime))
+    fields.capture_time = captureTime;
+  if (lens) {
+    const name = lens.name.trim().slice(0, 255);
+    if (!name) throw Error(t("dialogs.presets.lensNameEmpty"));
+    const present = usableLensLabel(image.metadata.lens_override) || usableLensLabel(image.exif.lens);
+    if ((lens.replace || !present) && image.metadata.lens_override !== name) fields.lens_override = name;
+  }
+  if (!Object.keys(fields).length) return false;
+  await commands.metaSet(imgid, fields);
+  return true;
+}
+
+// Deliberately do not expand RAW/JPEG partners: a paste changes exactly the
+// selected versions. Remote results without a local engine id are skipped.
+export function pasteTargets<T extends PasteTarget>(images: T[], selection: Set<number>, current: T | null,
+                                                   remote: (image: T) => boolean) {
+  const chosen = selection.size ? images.filter(i => selection.has(i.imgid)) : current ? [current] : [];
+  return { targets: [...new Map(chosen.filter(i => !remote(i)).map(i => [i.imgid, i])).values()],
+    skipped: chosen.filter(remote).length };
+}
+
+export function resetTargets<T extends PasteTarget & { edited: boolean }>(
+  targets: T[],
+  behindRaw: Set<number>,
+  remote: (image: T) => boolean,
+): T[] {
+  return [...new Map(targets.filter(i => !remote(i) && !behindRaw.has(i.imgid) && i.edited).map(i => [i.imgid, i])).values()];
+}
+
+export function transformTargets<T extends PasteTarget>(
+  targets: T[],
+  behindRaw: Set<number>,
+  remote: (image: T) => boolean,
+): T[] {
+  return [...new Map(targets.filter(i => !remote(i) && !behindRaw.has(i.imgid)).map(i => [i.imgid, i])).values()];
+}
+
+export function replaceMasks(s: Session, target: Mask[]) {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  for (const m of s.masks) if (!target.some(t => t.name === m.name)) s.deleteMask(m.name);
+  for (const t of target) {
+    const c = s.masks.find(m => m.name === t.name);
+    if (!c) s.addMask(t.name, t.shapes);
+    else if (!same(c.shapes, t.shapes)) s.setShapes(t.name, t.shapes);
+    if ((c?.invert ?? false) !== t.invert) s.setInvert(t.name, t.invert);
+    if ((c?.opacity ?? 100) !== (t.opacity ?? 100)) s.setOpacity(t.name, t.opacity ?? 100);
+    if (!!c?.hidden !== !!t.hidden) s.setHidden(t.name, !!t.hidden);
+    if (!same(c?.refine ?? NO_REFINE, t.refine ?? NO_REFINE)) s.setRefine(t.name, t.refine ?? NO_REFINE);
+    for (const id of new Set([...Object.keys(c?.values ?? {}), ...Object.keys(t.values)]))
+      if ((c?.values[id] ?? 0) !== (t.values[id] ?? 0)) s.setLocal(t.name, id, t.values[id] ?? 0);
+    s.setMaskModuleFlags(t.name, t.disabledModules ?? [], t.enabledModules ?? []);
+    if (t.moduleStates) s.setMaskStates(t.name, t.moduleStates, t.moduleEdits);
+    if (!same(c?.customHsl ?? [], t.customHsl ?? [])) s.setCustomHsl(structuredClone(t.customHsl ?? []), t.name);
+  }
+}
+
+// Both single-image paste and batches use the same mappings and special cases.
+export function applyClip(s: Session, c: Clip, reapplyLook = false) {
+  if (c.look?.name && !c.look.path && (reapplyLook || c.look.name !== s.look))
+    throw Error(`the look "${c.look.name}" is unavailable; restore its style file before pasting`);
+  s.endBaseline();
+  // a negative's conversion or a film simulation, pasted onto a photo
+  // without it, turns off the modules it replaces that no slider covers
+  const values = routeForNegative(filterValuesForPhoto(c.values, s.toneMappable, s.lensEmbedded), s.values.neg_on === 1);
+  const converts = conversionsOn({ ...s.values, ...values }).filter((v) => s.values[v.flag] !== 1);
+  if (values.tm_mode === TM_AGX || values.tm_mode === TM_SIGMOID) {
+    s.disableOtherToneMappers({ op: values.tm_mode === TM_AGX ? "agx" : "sigmoid", priority: 0 });
+  }
+  if (values.profile !== undefined && values.tm_mode === TM_AGX) s.replaceAgxLook();
+  s.setMany(Object.entries(values), false, undefined,
+    SF_PACK_FIELDS.every((field) => sfId(field) in values));
+  if (converts.length) {
+    const done = new Set<string>();
+    for (const h of s.history) {
+      const key = instanceKey(h), op = mapOpOf(h);
+      if (done.has(key) || h.priority == null || h.masked) continue;
+      if (!converts.some((v) => v.unmapped.has(h.op) || (v.off.has(op) && s.isForeign(op)))) continue;
+      done.add(key);
+      if (s.moduleStates.get(key)?.enabled ?? h.enabled) s.setModuleState(h, { enabled: false });
+    }
+  }
+  if (c.look) {
+    if (c.look.name !== s.look || reapplyLook && c.look.name !== null) s.setLook(c.look.path, c.look.name);
+    if (c.look.amount !== s.lookAmount) s.setLookAmount(c.look.amount);
+  }
+  if (c.customHsl !== undefined && JSON.stringify(c.customHsl) !== JSON.stringify(s.customHsl)) {
+    s.setCustomHsl(structuredClone(c.customHsl), null);
+  }
+  if (c.masks) replaceMasks(s, c.masks);
+}
+
+// Recipes are required: a mask name is user-editable and cannot identify its AI tool.
+export function validateAiPaste(c: Clip) {
+  for (const m of c.masks ?? []) for (const shape of m.shapes)
+    if (shape.type === "object" && !shape.depth && !shape.ai)
+      throw Error(`mask "${m.name}" has no saved AI selection; recreate it on the source photo before copying`);
+}
+
+export async function recalculateAiMasks(c: Clip): Promise<Clip> {
+  validateAiPaste(c);
+  const result = structuredClone(c);
+  for (const m of result.masks ?? []) for (const [i, shape] of m.shapes.entries()) {
+    if (shape.type !== "object") continue;
+    const recipe = shape.ai;
+    const kind = shape.depth ? "depth" : recipe!.kind;
+    const model = kind === "depth" ? "mask-depth-da2-small" : kind === "object" ? "mask-object-sam21-small"
+      : kind === "face" ? FACE_MODEL
+      : kind === "subject" || kind === "background" ? "mask-subject-birefnet-lite" : "mask-scene-segformer-b2";
+    try {
+      // a face mask takes the same parts of every face of this photo: the
+      // faces its source picked are not this photo's
+      const select = () => kind === "depth" ? commands.aiMask(kind, shape.depth!, null, null, null)
+        : kind === "object"
+          ? commands.aiObject(recipe!.points ?? [], recipe!.box ?? null, recipe!.inset, recipe!.backdrop, true)
+          : kind === "face" ? commands.aiFace(recipe!.parts ?? [], null, recipe!.inset, true)
+          : commands.aiMask(kind, null, recipe!.inset, recipe!.backdrop, true);
+      // its model downloads only from Preferences
+      const reply = await (kind === "face" ? withInstalledModel(model, FACE_MODEL_MISSING, select) : withModel(model, select)) as ObjectShape["paths"]
+        | { paths: ObjectShape["paths"]; backdrop: Backdrop | null; pixels?: PixelRef | null };
+      const paths = Array.isArray(reply) ? reply : reply.paths;
+      if (!paths.length) throw Error("nothing found");
+      // the source photo's stored pixels stay with it. the engine stored this
+      // photo's own (its `.dtdata`, written while the target is open), with
+      // the backdrop it found there, if any
+      const { backdrop: oldBackdrop, pixels: _pixels, missing: _missing, ...rest } = shape;
+      if (kind === "face" && rest.ai) rest.ai = { ...rest.ai, points: undefined };
+      const backdrop = Array.isArray(reply) ? null : reply.backdrop;
+      const pixels = Array.isArray(reply) ? null : reply.pixels;
+      if (_pixels !== undefined || pixels) delete rest.feather;
+      // a pixel source's feather is the blur its owner chose, kept; a traced
+      // source's is a path border, which a pixel mask does not take
+      m.shapes[i] = { ...rest, paths, ...(backdrop && { backdrop: { ...backdrop, off: oldBackdrop?.off } }),
+        ...(pixels && { pixels, feather: _pixels !== undefined ? shape.feather ?? 0 : 0 }) };
+    } catch (e) {
+      const face = kind === "face" ? String(e) : "";
+      const said = face.includes(FACE_MODEL_MISSING) ? t("app.status.faceModelMissing")
+        : face.includes("face-too-small") ? t("app.status.faceTooSmall") : face.includes("no-face") ? t("app.status.noFace") : e;
+      throw Error(`AI mask "${m.name}": ${said}`);
+    }
+  }
+  return result;
+}
+
+// Analyze the destination before applying the clip. Temporary previews let
+// refinements use the new balance without saving intermediate edits.
+async function estimatePasteWB(s: Session) {
+  if (s.values.bw_mode === 1 || s.values.neg_on === 1) return null;
+  const { image } = await commands.meta(s.imgid);
+  const anchor = cameraUsedAutoWB(image.exif?.white_balance)
+    ? { temp: s.neutral.temp, tint: s.neutral.tint } : null;
+  let current = { temp: s.values.temp, tint: s.values.tint };
+  for (let round = 0; ; round++) {
+    const frame = await s.preview(640, round ? current : {});
+    const rgb = whitePatch(frame.pixels, frame.width, frame.height);
+    const next = rgb && neutralize(current, rgb);
+    if (!next && round === 0) return null;
+    if (!next || wbConverged(current, next) || round >= WB_REFINEMENTS)
+      return anchor ? anchored(anchor, next ?? current) : round ? current : null;
+    current = next;
+  }
+}
+
+// A converted negative's Auto, measured on the pasted, cropped result: its
+// frame holds the sprocket holes and film border, bare light that Auto would
+// balance to, until it is cropped. An uncropped photo is left alone.
+async function estimatePasteNegativeWB(s: Session): Promise<{ neg_temp: number; neg_tint: number } | null | "uncropped"> {
+  if (s.uncropped()) return "uncropped";
+  let current = { temp: s.values.neg_temp, tint: s.values.neg_tint };
+  for (let round = 0; ; round++) {
+    const frame = await s.preview(640, round ? { neg_temp: current.temp, neg_tint: current.tint } : {});
+    const rgb = whitePatch(frame.pixels, frame.width, frame.height);
+    const next = rgb && neutralizeNegative(current, rgb);
+    if (!next) return round ? { neg_temp: current.temp, neg_tint: current.tint } : null;
+    if (Math.abs(next.temp - current.temp) <= 1 && Math.abs(next.tint - current.tint) <= 1 || round >= NEGATIVE_WB_REFINEMENTS)
+      return round ? { neg_temp: current.temp, neg_tint: current.tint } : null;
+    current = next;
+  }
+}
+
+export async function restorePaste(token: number, action: "undo" | "redo" | "abort") {
+  const r = await commands.pasteBatch(action, token, null);
+  return r.updates ?? [];
+}
+
+export async function rollbackBatch(token: number, e: unknown, saved: (update: PasteUpdate) => void) {
+  try {
+    const updates = await restorePaste(token, "abort");
+    updates.forEach(saved);
+    const failures = updates.filter(i => i.error);
+    if (failures.length) return { token, error: `${e}; recovery failed for ${failures.length} photo(s). Undo retries recovery.`, recovery: true };
+    await commands.pasteBatch("release", token, null);
+    return { token: null, error: `${e}; batch rolled back`, recovery: false };
+  } catch (recovery) {
+    return { token, error: `${e}; recovery failed: ${recovery}. Undo retries recovery.`, recovery: true };
+  }
+}
+
+// What a paste needs of a photo already edited beyond its history: an open
+// for the edit alone skips the raw decode and the pipe, the costliest steps
+// (session.c, _open_edit_only). Masks, Advanced instances and a conversion
+// need the pipe (masks.c maps shapes through it; module_state); "decoded"
+// is every other map, written exactly as with the pipe while the engine
+// holds the record of an earlier decode; "any" the maps whose defaults read
+// nothing the decode provides, which the library's record alone serves.
+// verify/batch-paste.test.mjs compares the saved edits of both opens.
+const RAW_RECORD = new Set(["temperature", "channelmixerrgb", "channelmixerrgb#bw", "channelmixerrgb#negative", "colorin", "demosaic",
+  "hotpixels", "cacorrectrgb", "denoiseprofile", "highlights", "rawprepare", "vignette", "negadoctor",
+  "crop", "ashift", "lens", "flip"]);
+// a control a raw-record map shares (B&W's bw_mode, with HSL's colorequal)
+const RAW_RECORD_CONTROLS = new Set(modules.filter(m => RAW_RECORD.has(m.op)).flatMap(m => m.controls));
+export function editOnlyMode(c: Clip): "decoded" | "any" | null {
+  // auto white balance measures each photo through a preview (estimatePasteWB)
+  if (c.masks || c.customHsl?.length || c.advanced?.length || c.agx || c.autoWB) return null;
+  if (CONVERSIONS.some(v => c.values[v.flag] === 1)) return null;
+  const ids = Object.keys(c.values);
+  return ids.every(id => !RAW_RECORD_CONTROLS.has(id) && !RAW_RECORD.has(mapOf.get(id)?.op ?? "")) ? "any" : "decoded";
+}
+
+// The caller must quiesce the viewer session, block editing/navigation, and
+// reopen it in finally. A failed batch rolls back all targets; failed recovery
+// writes retain their snapshots so Undo can retry instead of discarding edits.
+// Each target is opened once: a new photo takes `prepare`'s defaults in the
+// same session, saved as its baseline, and its undo point is taken again
+// after them ("rebase"). A new photo always has its raw decoded: rawspeed
+// measures many raws' black levels from their masked pixels
+// (imageio_rawspeed.cc, calculateBlackAreas), and its first history records
+// them. Decoding the next targets ahead on the prefetch threads gained
+// nothing measurable: the loop reached each photo before its decode was done.
+export async function runPaste(targets: PasteTarget[], clip: Clip,
+                               progress: (done: number, total: number) => void,
+                               saved: (update: PasteUpdate) => void,
+                               prepare?: (s: Session) => Promise<void>,
+                               options: PasteOptions = {}) {
+  const c = structuredClone(clip);
+  validateAiPaste(c);
+  const modulePresets = options.modules ?? [];
+  const editOnly = modulePresets.length ? null : editOnlyMode(c);
+  // photos Auto white balance left alone because they are uncropped negatives
+  let unbalanced = 0;
+  const hasMetadata = !!(options.lens || options.metadata);
+  const metadataOnly = hasMetadata && !modulePresets.length && !Object.keys(c.values).length && !c.masks?.length
+    && !c.advanced?.length && c.customHsl === undefined && !c.look && !c.autoWB;
+  const action = metadataOnly ? "begin-metadata-only" : hasMetadata ? "begin-metadata" : "begin";
+  const { token } = await commands.pasteBatch(action, null, targets.map(i => i.imgid));
+  if (token == null) throw Error("the engine gave no paste token");
+  try {
+    for (const [n, target] of targets.entries()) {
+      progress(n, targets.length);
+      let failure: string | null = null;
+      let metadataChanged = false;
+      if (metadataOnly) {
+        metadataChanged = await applyPresetMetadata(target.imgid, options);
+        const { image } = await commands.meta(target.imgid);
+        saved({ imgid: image.imgid, edited: image.edited, error: null, ...(metadataChanged ? { metadata_changed: true, metadataImage: image } : {}) });
+        continue;
+      }
+      const s = await Session.open(target.path, target.imgid, () => ({ width: 1, height: 1 }),
+        () => {}, e => { failure ??= e; }, true, editOnly);
+      try {
+        if (options.rawOnly && !s.raw) {
+          await s.close();
+          metadataChanged = await applyPresetMetadata(target.imgid, options);
+          const { image } = await commands.meta(target.imgid);
+          saved({ imgid: image.imgid, edited: image.edited, error: null, ...(metadataChanged ? { metadata_changed: true, metadataImage: image } : {}) });
+          continue;
+        }
+        if (prepare && !s.wasEdited) {
+          await prepare(s);
+          if (failure) throw Error(failure);
+          await commands.pasteBatch("rebase", token, [s.imgid]);
+        }
+        metadataChanged = await applyPresetMetadata(target.imgid, options);
+        // a negative is measured after the paste, on its converted and cropped
+        // frame; a positive is measured ahead of it
+        const negative = (c.values.neg_on ?? s.values.neg_on) === 1;
+        const wb = c.autoWB && !negative ? await estimatePasteWB(s) : null;
+        applyClip(s, { ...c, values: wb ? { ...c.values, ...wb } : c.values, masks: undefined }, true);
+        await s.settled();
+        if (failure) throw Error(failure);
+        // a negative or a film simulation on the target keeps AgX off
+        if (c.agx && s.toneMappable && !conversionsOn(s.values).some(v => v.off.has("agx"))) {
+          s.setFields("agx", 0, c.agx);
+          await s.settled();
+          if (failure) throw Error(failure);
+        }
+        if (c.autoWB && negative && s.values.neg_on === 1) {
+          const nwb = await estimatePasteNegativeWB(s);
+          if (nwb === "uncropped") unbalanced++;
+          else if (nwb) { s.setMany(Object.entries(nwb)); await s.settled(); }
+          if (failure) throw Error(failure);
+        }
+        const calculated = await recalculateAiMasks(c).catch(e => { throw Error(`${target.path}: ${e}`); });
+        if (calculated.masks) replaceMasks(s, calculated.masks);
+        if (c.advanced) {
+          const filtered = s.toneMappable ? c.advanced : c.advanced.filter((a) => !TONE_MAPPER_ALL_OPS.has(a.op));
+          const pastedTm = filtered.find((a) => TONE_MAPPER_ALL_OPS.has(a.op) && a.state.enabled);
+          if (pastedTm) s.disableOtherToneMappers({ op: pastedTm.op, priority: pastedTm.priority });
+          if (filtered.length) await s.pasteAdvanced(filtered);
+        }
+        for (const module of modulePresets) {
+          const presets = await s.loadPresets(module.op, 0);
+          const match = presets.some((preset) => preset.name === module.name
+            && preset.version === module.version && preset.applicable);
+          const toneMapper = TONE_MAPPER_ALL_OPS.has(module.op);
+          if (!match || (toneMapper && !s.toneMappable))
+            throw Error(t("editingPresets.incompatible", { preset: module.name, name: target.path }));
+          const instance = { op: module.op, priority: 0 };
+          s.applyPreset(module.op, 0, module.name);
+          await s.settled();
+          if (failure) throw Error(failure);
+          if (toneMapper && s.moduleStates.get(`${module.op}#0`)?.enabled) {
+            s.disableOtherToneMappers(instance);
+            await s.settled();
+            if (failure) throw Error(failure);
+          }
+        }
+      }
+      finally { await s.settled(); }
+      if (failure) throw Error(failure);
+      await s.close();
+      if (failure) throw Error(failure);
+      // close() only writes when changed. Reading the metadata covers no-op pastes too.
+      const r = await commands.meta(s.imgid);
+      saved({ imgid: s.imgid, edited: r.image.edited, error: null, ...(metadataChanged ? { metadata_changed: true, metadataImage: r.image } : {}) });
+    }
+    await commands.pasteBatch("commit", token, null);
+    progress(targets.length, targets.length);
+    return { token, error: null as string | null, recovery: false, unbalanced };
+  } catch (e) {
+    return rollbackBatch(token, e, saved);
+  }
+}
+
+// Discards saved history for each target in a pasteBatch transaction without
+// running preparePastePhoto, leaving targets genuinely unedited until reopened.
+// `kept` counts the sidecars that were to be deleted but belong to virtual
+// copies. The batch records metadata, which a reset can take along.
+export async function runReset(
+  targets: PasteTarget[],
+  progress: (done: number, total: number) => void,
+  saved: (update: PasteUpdate) => void,
+  options: (target: PasteTarget) => Promise<ResetOptions>,
+) {
+  const { token } = await commands.pasteBatch("begin-metadata", null, targets.map(i => i.imgid));
+  if (token == null) throw Error("the engine gave no paste token");
+  let kept = 0;
+  try {
+    for (const [n, target] of targets.entries()) {
+      progress(n, targets.length);
+      const { sidecar_kept, ...r } = await commands.historyDiscard(target.imgid, token, await options(target));
+      if (sidecar_kept) kept++;
+      saved({ imgid: target.imgid, error: null, ...r });
+    }
+    await commands.pasteBatch("commit", token, null);
+    progress(targets.length, targets.length);
+    return { token, error: null as string | null, recovery: false, kept };
+  } catch (e) {
+    return { ...await rollbackBatch(token, e, saved), kept: 0 };
+  }
+}
+
+export async function runTransform(
+  targets: PasteTarget[],
+  how: Turn,
+  progress: (done: number, total: number) => void,
+  saved: (update: PasteUpdate) => void,
+  prepare?: (s: Session) => Promise<void>,
+) {
+  const { token } = await commands.pasteBatch("begin", null, targets.map(i => i.imgid));
+  if (token == null) throw Error("the engine gave no paste token");
+  try {
+    for (const [n, target] of targets.entries()) {
+      progress(n, targets.length);
+      let failure: string | null = null;
+      const s = await Session.open(target.path, target.imgid, () => ({ width: 1, height: 1 }),
+        () => {}, e => { failure ??= e; }, true, "decoded");
+      try {
+        if (prepare && !s.wasEdited) {
+          await prepare(s);
+          if (failure) throw Error(failure);
+          await commands.pasteBatch("rebase", token, [s.imgid]);
+        }
+        s.endBaseline();
+        const entries = s.turned(how);
+        if (entries.length) s.setMany(entries);
+      }
+      finally { await s.settled(); }
+      if (failure) throw Error(failure);
+      await s.close();
+      if (failure) throw Error(failure);
+      const r = await commands.meta(s.imgid);
+      saved({ imgid: s.imgid, edited: r.image.edited, error: null });
+    }
+    await commands.pasteBatch("commit", token, null);
+    progress(targets.length, targets.length);
+    return { token, error: null as string | null, recovery: false };
+  } catch (e) {
+    return rollbackBatch(token, e, saved);
+  }
+}

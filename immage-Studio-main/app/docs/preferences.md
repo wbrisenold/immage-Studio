@@ -1,0 +1,241 @@
+# Preferences
+
+Select the gear at the bottom of the tool rail to open **Preferences** (Mac: ⌘,). Select **Done** to close. Changes apply immediately unless a restart is needed.
+
+Hover over **?** or focus with Tab for help (Escape to close).
+
+![Preferences open to the General tab](images/preferences-general.png)
+
+## Where settings are kept
+
+Use [Backup](#backup) to move settings. To copy manually, close Immage first.
+
+| System | Settings file |
+| --- | --- |
+| Linux | `~/.local/share/app.immage/settings.json`, or `$XDG_DATA_HOME/app.immage/settings.json` if set |
+| macOS | `~/Library/Application Support/app.immage/settings.json` |
+| Windows | `%APPDATA%\app.immage\settings.json` |
+
+This file also stores library folders, panel layout, and export/print settings. If damaged, Immage saves a `.corrupt-<time>` backup and starts with defaults. See [Resetting settings](troubleshooting.md#resetting-settings).
+
+### Folders Immage uses
+
+| Folder | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Data | `~/.local/share/app.immage` | `~/Library/Application Support/app.immage` | `%APPDATA%\app.immage` |
+| Cache | `~/.cache/app.immage` | `~/Library/Caches/app.immage` | `%LOCALAPPDATA%\app.immage` |
+| Window | `~/.config/app.immage` | Same as Data | Same as Data |
+
+- **Data**: Settings, presets, looks, keywords, Auto Cull reviews, search data, models, and logs.
+- **Cache**: Thumbnails, previews, and map images. Recreated as needed. (Edited Immich downloads are also here; export to keep elsewhere).
+- **Window**: Window size and position.
+
+Photo edits live in XMP sidecars beside your photos.
+
+## Use Immage on more than one computer
+
+Move edits with photos, settings with a backup.
+
+1. Copy or sync photo folders including XMP files.
+2. On the first computer, use [Backup](#backup) to save a ZIP file.
+3. On the other computer, open **General › Backup**, select **Restore…**, and choose the ZIP file.
+4. Re-enter API keys and check library folder paths.
+
+Do not sync the Data folder with file sync services while Immage runs.
+
+Select **Apply** in Auto Cull before switching computers to save ratings and labels to XMP files. Backups omit unapplied reviews, AgX presets, ICC profiles, and watermarks.
+
+## General
+
+### Choose an editing mode or language
+
+- **Editing mode**: Choose **Simple** or **Advanced** for more darktable modules. Existing edits remain in place.
+- **Language**: Choose your language and select **Relaunch**. Untranslated text defaults to English.
+- **Quick start guide**: Controls the opening tour.
+
+### Change the workspace
+
+| Setting | What it changes |
+| --- | --- |
+| **Theme** | Interface color swatch (**Dark** default). |
+| **Canvas** | Background behind photo (**Dark**, **Neutral Gray**, **White**; press L to cycle). |
+| **Overlay color** | Mask overlays and heal brush strokes. |
+| **Overlay opacity** | Fully selected area opacity (10%–100%, default 55%). |
+| **Guide color** | Crop, straighten, Transform, vignette, and mask guide lines. |
+| **Focus mode** | Open one panel, card or Auto Cull section at a time (default on; hold Option/Alt for multiple). |
+| **Auto-hide panels** | Hide panels when pointer moves away (pin to keep open). |
+| **Scroll adjusts sliders** | Use mouse wheel on sliders (off by default). **Scroll amount** sets step size. |
+
+Use **Import theme…**, **Export**, or **Delete** (built-in themes stay). See [theme example](themes/example.json) and [JSON Schema](themes/schema.json).
+
+### Choose how generated photos open
+
+- **Open generated photos**: Opens HDR merge, panorama, AI Denoise, positive export, or first plugin result for editing.
+- **Generated positive format**: Choose lossless 16-bit float DNG (default) or 32-bit float TIFF for **Export to Library** in Negative and Film Simulation.
+- **Warn before converting a negative**: Shows Basic tools turned off by conversion.
+
+### Stack photos or search the map
+
+- **Stack RAW, JPEG and DNG versions as one photo**: Groups a RAW with its JPEG, HEIF or OM System ORI and its denoised and removal files, with the finished DNG on top. Click the format badge in the grid or filmstrip to expand or collapse. See [Stacks](library.md#rawjpeg-pairs).
+- **Place search**: Enables place names on the Location map (requires Geoapify key). Place pin and select **Apply** to save. See [Keep the camera's aspect ratio](crop.md#keep-the-cameras-aspect-ratio).
+
+### Set up Smart search
+
+Use **Download or repair** in **Smart search (CLIP)** to get the local model (~608 MB). Without a model or connected service, Find searches file names. **Model check** tests the local model.
+
+Immage uses Accelerator (if available), then Immich, then the local model.
+
+To pause local analysis, open **Performance › Local photo cache** and select **Pause**. See [Library](library.md).
+
+### Set up optional models
+
+Download optional models as needed:
+
+| Model | Download size | What it does |
+| --- | --- | --- |
+| **Faces (YuNet + SFace)** | ~39 MB | Finds faces for **Subject focus** and **Closed eyes**. |
+| **Select Subject (BiRefNet lite)** | ~224 MB | Finds main subject for masks and **Subject focus**. |
+| **Generative removal (LaMa)** | ~208 MB | Fills objects/brushes in **Heal** (non-commercial/educational use only). |
+| **Face masks (face parsing)** | ~56 MB | Selects faces and face parts for **Face** masks (non-commercial use only). |
+| **Eye state (OCEC)** | ~0.5 MB | Checks eye state for **Closed eyes** (requires Faces pack). |
+
+Use **Check files**, **Repair**, or **Show folder** as needed. Removing packs keeps cull results.
+All downloaded models are kept in the `models` folder inside Immage's data folder.
+
+### Auto Cull merge confirmation
+
+**Confirm merging dragged sets** (on by default) asks before merging when you drop one Auto Cull set on another. When it is off, the sharper of the two bests becomes the best. A merge of three or more sets always asks.
+
+### Auto Cull learning (experimental)
+
+Turn on **Learn from my reviews** to let Auto Cull learn from reviewed sets (keeps numbers only, no photos/names/paths). After 40 reviewed sets, learned ranking applies within look-alike sets to propose **Best**. Select **Forget** to clear history.
+
+### Let an AI assistant edit the open photo
+
+Turn on **Let an assistant edit the open photo** in the **AI assistant** card to
+let an assistant that supports MCP, such as Claude Code, change the photo open
+in the Immage window. The switch is off by default. Below it, the setup command
+adds Immage to Claude Code: select **Copy**, change the path to where Immage is
+on your computer, and run it in a terminal. For other assistants, see [Connect
+another assistant](ai-assistant.md#connect-another-assistant). While an
+assistant is connected, the card shows its name. Another Immage window may
+already serve assistants. The card then says so, and you can turn the switch off
+there. See [Let the assistant edit the open
+photo](ai-assistant.md#let-the-assistant-edit-the-open-photo).
+
+## Backup
+
+1. Open **General › Backup** and select **Back Up…**.
+2. Select components to include (preferences, library settings, Auto Cull learning, presets, looks, plugins, keywords/darktable data).
+3. Save the ZIP file.
+
+To restore, select **Restore…** and choose parts. Immage keeps the three newest pre-restore copies in `backups/`. Re-enter API keys after restoring.
+
+To save or restore backups in a script, see [Use Immage from the command line](command-line.md#save-a-backup).
+
+## Performance
+
+### GPU
+
+- **Edit on the GPU**: Uses supported graphics card for editing (restart required).
+- **AI upscaling** and **Device**: Choose card for export AI upscaling (**Automatic** default). Linux runs AI on CPU.
+- **Window renderer** (Linux): Choose **Automatic**, **Mesa**, or **NVIDIA** (relaunch required).
+
+### Choose a preview profile
+
+| **Performance profile** | Preview while you drag |
+| --- | --- |
+| **Quality** | 100% detail. |
+| **Balanced** (default) | 75% detail. |
+| **Performance** | 50% detail (smaller drafts and **Detail loupe** on). |
+
+In **Advanced**, adjust draft settings or use the **Detail loupe** at 100% zoom.
+
+### Memory and read ahead
+
+- **Memory**: Budget for previews/thumbnails (**Small**, **Default** (~half RAM), **Large** (~two thirds)). Select **Relaunch**.
+- **Read ahead**: Prepares upcoming photos (default 1). **Read ahead both ways** also prepares preceding photos.
+- **Library workers**: Concurrent thumbnails/metadata tasks (1–8, default 2).
+
+### Cache
+
+The **Cache** bar shows disk use (default limit 11.5 GB). **Clear** removes cached thumbnails/previews. Immage stops caching when free disk space drops below 5 GB.
+
+### Local photo cache
+
+- **Clear**: Removes cached info and analysis. **Rebuild** rescans folders.
+- **Pause** / **Resume**: Controls background analysis.
+- **CLIP analysis**: Shows analyzed photo counts and service status.
+
+### Measuring
+
+- **Performance overlay**: Shows response timings.
+- **GUI benchmark**: Tests editing and zoom speed.
+- **GPU check**: Tests CPU and GPU results.
+- **Performance tuner**: Recommends preview settings.
+
+<span id="native-linux-diagnostic-benchmark"></span>
+<span id="mac-cpu-profiling-alongside-a-benchmark"></span>
+
+See [Linux preview timing notes](dev/performance-tracing.md) and [Mac CPU profiling guide](../../benchmarking/MACOS_PROFILING.md).
+
+## New Photos
+
+| Setting | What it changes |
+| --- | --- |
+| **Profile** | Starting RAW color look (**AgX Default**). |
+| **Lens correction method** | **Lensfun database** (default) or **Embedded metadata**. |
+| **Crop like the camera JPEG** | Crops new RAW to camera JPEG aspect ratio (default on). |
+| **Exposure compensation** | Starting RAW exposure. |
+| **Apply Auto** | Run Basic **Auto** on new RAW (off by default). |
+| **Apply preset** | Starting edits (default adds lens corrections). |
+| **Also apply to JPEGs** | Apply preset to non-RAW formats. |
+| **Save current settings…** | Save open photo settings as preset. |
+| **Keywords for edited photos** | Add keywords on edit. |
+| **Copyright** and **Creator** | Fill empty metadata fields on edit (`{year}` for capture year). |
+
+## Modules
+
+Choose **Custom** to pick the darktable module behind a tool. **Global** and **Masks** have separate choices. **Reset all** restores defaults.
+
+| Global tool | Modules |
+| --- | --- |
+| **Black & White** | color calibration, color equalizer |
+| **Contrast** | AgX or sigmoid, color balance rgb, contrast equalizer |
+| **Highlights and Shadows** | tone equalizer, shadows and highlights |
+| **Blacks** | exposure (default), AgX or sigmoid |
+| **Texture** | contrast & texture, diffuse or sharpen |
+| **Clarity** | contrast & texture, local contrast |
+| **Saturation** | AgX or sigmoid, color balance rgb, saturation curve |
+| **Sharpening** | sharpen, diffuse or sharpen |
+
+In **Advanced modules**, hide/pin modules, save workspace presets, or set **3D LUT folder**. See [Advanced mode](advanced-mode.md#hiding-pinning-and-workspace-presets).
+
+## Immage Accelerator
+
+Set server address, key, and matching folder. Enable **Sync thumbnails for offline browsing** as needed. Use **Rescan library now** and **NAS activity**. See [Immage Accelerator](immage-accelerator.md).
+
+## Tethering
+
+Enable **Experimental tethering** to show camera icon. Choose **Wi-Fi** or **USB**. Use **Save pairing**, **Use for this session**, or **Forget pairing**. See [Tethering](tethering.md).
+
+## Immich
+
+Set server address, API key, and matching folder. See [Connect to Immich](immich.md).
+
+## Plugins
+
+Configure **Edit In** programs. Use **Default action** or hold Option/Alt for chooser.
+
+- **PhotoCraft**: **Edit Original** requires writable TIFF.
+- **DxO PureRAW**: Set results folder and DNG adjustments.
+
+Use **+ Add Program** to add applications. See [Edit In](edit-in.md).
+
+## About
+
+View app version, license, source code, and links. Use **Updates** to check or install updates.
+
+## Dropdown menus
+
+Click dropdowns (or focus and press Space/Alt+Down), use arrow keys, Home, End, Enter to choose, or Escape to close. Checked option is current.

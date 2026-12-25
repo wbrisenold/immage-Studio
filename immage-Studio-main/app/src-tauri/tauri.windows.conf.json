@@ -1,0 +1,15 @@
+{
+  "build": {
+    "features": ["console-cli"]
+  },
+  "bundle": {
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "installerHooks": "./windows/installer-hooks.nsh",
+        "template": "./windows/installer.nsi"
+      }
+    }
+  }
+}

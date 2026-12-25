@@ -1,0 +1,2956 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 7ec40992ce..8d595f19f4 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1358,6 +1358,12 @@ if(USE_MCP)
+   add_subdirectory(mcp)
+ endif()
+ 
++# Immage's headless engine, built from outside this tree: IMMAGE_ROOT is
++# set by Immage's scripts/build.sh
++if(IMMAGE_ROOT)
++  add_subdirectory("${IMMAGE_ROOT}/engine" engine)
++endif()
++
+ # have a command line utility to generate all the thumbnails
+ add_subdirectory(generate-cache)
+ 
+diff --git a/src/common/cache.c b/src/common/cache.c
+index d6196071c0..5d5b6ba4ea 100644
+--- a/src/common/cache.c
++++ b/src/common/cache.c
+@@ -309,6 +309,54 @@ restart:
+   return FALSE;
+ }
+ 
++// as dt_cache_remove, but gives up instead of waiting while the entry is
++// locked: TRUE when the entry is gone (or was never there), FALSE when a
++// reader or writer holds it
++gboolean dt_cache_try_remove(dt_cache_t *cache,
++                             const uint32_t key)
++{
++  gpointer orig_key, value;
++  dt_pthread_mutex_lock(&cache->lock);
++  if(!g_hash_table_lookup_extended(cache->hashtable, GINT_TO_POINTER(key), &orig_key, &value))
++  {
++    dt_pthread_mutex_unlock(&cache->lock);
++    return TRUE;
++  }
++  dt_cache_entry_t *entry = (dt_cache_entry_t *)value;
++  if(dt_pthread_rwlock_trywrlock(&entry->lock))
++  {
++    dt_pthread_mutex_unlock(&cache->lock);
++    return FALSE;
++  }
++  if(entry->_lock_demoting)
++  {
++    dt_pthread_rwlock_unlock(&entry->lock);
++    dt_pthread_mutex_unlock(&cache->lock);
++    return FALSE;
++  }
++
++  g_hash_table_remove(cache->hashtable, GINT_TO_POINTER(key));
++  cache->lru = g_list_delete_link(cache->lru, entry->link);
++
++  if(cache->cleanup)
++  {
++    assert(entry->data_size);
++    ASAN_UNPOISON_MEMORY_REGION(entry->data, entry->data_size);
++
++    cache->cleanup(cache->cleanup_data, entry);
++  }
++  else
++    dt_free_align(entry->data);
++
++  dt_pthread_rwlock_unlock(&entry->lock);
++  dt_pthread_rwlock_destroy(&entry->lock);
++  cache->cost -= entry->cost;
++  g_slice_free1(sizeof(*entry), entry);
++
++  dt_pthread_mutex_unlock(&cache->lock);
++  return TRUE;
++}
++
+ // best-effort garbage collection. never blocks, never fails. well,
+ // sometimes it just doesn't free anything.
+ void dt_cache_gc(dt_cache_t *cache,
+diff --git a/src/common/cache.h b/src/common/cache.h
+index c3f308508a..e994855f1e 100644
+--- a/src/common/cache.h
++++ b/src/common/cache.h
+@@ -97,6 +97,8 @@ void dt_cache_release_with_caller(dt_cache_t *cache,
+ gboolean dt_cache_contains(dt_cache_t *cache, const uint32_t key);
+ // returns FALSE on success, TRUE if the key was not found.
+ gboolean dt_cache_remove(dt_cache_t *cache, const uint32_t key);
++// non-blocking remove: FALSE when the entry is locked and so stays
++gboolean dt_cache_try_remove(dt_cache_t *cache, const uint32_t key);
+ // removes from the tip of the lru list, until the fill ratio of the hashtable
+ // goes below the given parameter, in terms of the user defined cost measure.
+ // will never lock and never fail, but sometimes not free memory (in case all
+diff --git a/src/common/database.c b/src/common/database.c
+index 30f0812a73..9839c70e3f 100644
+--- a/src/common/database.c
++++ b/src/common/database.c
+@@ -3944,7 +3944,10 @@ static gboolean pid_is_alive(int pid)
+     long unsigned int n_filename = sizeof(wfilename);
+     int ret = QueryFullProcessImageNameW(h, 0, wfilename, &n_filename);
+     char *filename = g_utf16_to_utf8(wfilename, -1, NULL, NULL, NULL);
+-    if(ret && n_filename > 0 && filename && g_str_has_suffix(filename, "darktable.exe"))
++    // immage: the engine holds the library as darktable-engine.exe, which
++    // must count as alive too, or a second engine takes over its lock
++    if(ret && n_filename > 0 && filename
++       && (g_str_has_suffix(filename, "darktable.exe") || g_str_has_suffix(filename, "darktable-engine.exe")))
+       pid_is_alive = TRUE;
+     g_free(filename);
+     CloseHandle(h);
+diff --git a/src/common/exif.cc b/src/common/exif.cc
+index af5673480a..4806ff0412 100644
+--- a/src/common/exif.cc
++++ b/src/common/exif.cc
+@@ -30,6 +30,9 @@
+ #include <zlib.h>
+ 
+ #include <array>
++#include <exception>
++#include <memory>
++#include <new>
+ #include <cassert>
+ #include <cmath>
+ #include <cstdlib>
+@@ -432,6 +435,227 @@ public:
+   image->writeMetadata();                                     \
+ }
+ 
++// a source file read whole, for exiv2 to parse from memory. exiv2 maps
++// TIFF-based files, and a mapped file whose network share drops (the
++// computer sleeping) raises SIGBUS, where read() only returns an error
++class FileData
++{
++public:
++  gchar *data = NULL;
++  gsize size = 0;
++  ~FileData() { g_free(data); }
++};
++
++// the image must not outlive file, which holds its bytes
++static std::unique_ptr<Exiv2::Image> _open_read(const char *path, FileData &file)
++{
++  g_clear_pointer(&file.data, g_free);
++  GError *error = NULL;
++  if(!g_file_get_contents(path, &file.data, &file.size, &error))
++  {
++    const std::string message = error ? error->message : "could not read metadata source";
++    g_clear_error(&error);
++    throw Exiv2::Error(Exiv2::ErrorCode::kerErrorMessage, message);
++  }
++  std::unique_ptr<Exiv2::Image> image(
++    Exiv2::ImageFactory::open((const Exiv2::byte *)file.data, file.size));
++  // the buffer overload returns null for an unknown type where the path
++  // overload throws, and callers assume a non-null image
++  if(!image) throw Exiv2::Error(Exiv2::ErrorCode::kerFileContainsUnknownImageType);
++  return image;
++}
++
++// Exiv2 accepts incomplete TIFF directories with a warning instead of failing
++// only missing pixel strips are harmless when reading metadata
++static thread_local bool _reading_prefix = false;
++static thread_local bool _prefix_incomplete = false;
++
++#if EXIV2_TEST_VERSION(0,28,0)
++using ReadCount = size_t;
++using SeekOffset = int64_t;
++#else
++using ReadCount = long;
++using SeekOffset = long;
++#endif
++
++class ReadFileIo : public Exiv2::FileIo
++{
++public:
++  explicit ReadFileIo(const char *path) : Exiv2::FileIo(WIDEN(path)) {}
++  Exiv2::byte *mmap(bool writeable = false) override
++  {
++    if(writeable)
++      throw Exiv2::Error(Exiv2::ErrorCode::kerErrorMessage, "read-only metadata source");
++    const size_t length = size();
++    if(length == SIZE_MAX || length < _data.size())
++      throw Exiv2::Error(Exiv2::ErrorCode::kerInputDataReadFailed);
++    if(_data.size() != length)
++    {
++      const size_t used = _data.size();
++      _data.resize(length);
++      const ReadCount requested = (ReadCount)(length - used);
++      if(seek((SeekOffset)used, Exiv2::BasicIo::beg)
++         || (size_t)read(_data.data() + used, requested) != length - used)
++      {
++        _data.clear();
++        throw Exiv2::Error(Exiv2::ErrorCode::kerInputDataReadFailed);
++      }
++    }
++    return _data.data();
++  }
++  int munmap() override { return 0; }
++  void cache_prefix(const gchar *data, const size_t size)
++  {
++    if(size) _data.assign(data, data + size);
++  }
++private:
++  std::vector<Exiv2::byte> _data;
++};
++
++static std::unique_ptr<Exiv2::Image> _read_metadata(const char *path, FileData &file)
++{
++  // FileIo reads JPEG segments and CR3 boxes by seeking; only TIFF-like
++  // formats need a contiguous buffer, supplied by ReadFileIo without mmap
++#if EXIV2_TEST_VERSION(0,28,0)
++  auto io = std::make_unique<ReadFileIo>(path);
++#else
++  Exiv2::BasicIo::AutoPtr io(new ReadFileIo(path));
++#endif
++  if(io->open())
++    throw Exiv2::Error(Exiv2::ErrorCode::kerDataSourceOpenFailed, path, g_strerror(errno));
++  const size_t length = io->size();
++  unsigned char header[4] = {};
++  const bool have_header = (size_t)io->read(header, (ReadCount)sizeof(header)) == sizeof(header);
++  const bool tiff = have_header && (!memcmp(header, "II*\0", 4) || !memcmp(header, "MM\0*", 4));
++  const bool orf = have_header && (!memcmp(header, "IIRO", 4) || !memcmp(header, "IIRS", 4)
++                                   || !memcmp(header, "MMOR", 4) || !memcmp(header, "MMSR", 4));
++  // Panasonic RW2 has no prefix support, but Rw2Image maps the file as well
++  const bool rw2 = have_header && !memcmp(header, "IIU\0", 4);
++  if((tiff || orf) && Exiv2::LogMsg::level() <= Exiv2::LogMsg::warn)
++  {
++    size_t used = 0;
++    for(size_t limit = 64 * 1024; limit < length && limit <= 16 * 1024 * 1024; limit *= 4)
++    {
++      file.data = (gchar *)g_realloc(file.data, limit);
++      if(io->seek((SeekOffset)used, Exiv2::BasicIo::beg)
++         || (size_t)io->read((Exiv2::byte *)file.data + used, (ReadCount)(limit - used)) != limit - used)
++        throw Exiv2::Error(Exiv2::ErrorCode::kerInputDataReadFailed);
++      used = file.size = limit;
++      std::unique_ptr<Exiv2::Image> image;
++      bool complete = false;
++      {
++        Lock lock;
++        _reading_prefix = true;
++        _prefix_incomplete = false;
++        try
++        {
++          image = Exiv2::ImageFactory::open((const Exiv2::byte *)file.data, file.size);
++          if(image) image->readMetadata();
++          complete = image && !_prefix_incomplete;
++        }
++        catch(const Exiv2::AnyError &) {}
++        catch(...) { _reading_prefix = false; throw; }
++        _reading_prefix = false;
++      }
++      if(complete)
++      {
++        // preview JPEGs may be outside the metadata prefix: keep the file's
++        // real extent and let the thumbnail reader seek to their bytes
++        std::unique_ptr<Exiv2::Image> source(Exiv2::ImageFactory::open(std::move(io)));
++        source->setExifData(image->exifData());
++        source->setIptcData(image->iptcData());
++        source->setXmpData(image->xmpData());
++        source->setByteOrder(image->byteOrder());
++        return source;
++      }
++    }
++  }
++  static_cast<ReadFileIo *>(io.get())->cache_prefix(file.data, file.size);
++  g_clear_pointer(&file.data, g_free);
++  file.size = 0;
++  // TIFF-like parsers read the whole file through mmap(): do that read here,
++  // before the global exiv2 lock, so one large file does not stall every
++  // other photo's metadata. other formats seek and read, and skip it
++  if(tiff || orf || rw2) io->mmap();
++  std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(std::move(io)));
++  // the BasicIo overload returns null for an unknown type where the path
++  // overload throws, and callers assume a non-null image
++  if(!image) throw Exiv2::Error(Exiv2::ErrorCode::kerFileContainsUnknownImageType);
++  read_metadata_threadsafe(image);
++  return image;
++}
++
++struct dt_exif_prefetch_t
++{
++  gchar *path = NULL;
++  FileData file;
++  std::unique_ptr<Exiv2::Image> image;
++  gchar *error = NULL;
++  bool consumed = false;
++  ~dt_exif_prefetch_t() { g_free(path); g_free(error); }
++};
++
++static thread_local dt_exif_prefetch_t *_exif_prefetch = NULL;
++
++static void _exif_prefetch_set_error(dt_exif_prefetch_t *prefetch, const char *message)
++{
++  g_free(prefetch->error);
++  prefetch->error = g_strdup(message ? message : "metadata prefetch failed");
++}
++
++gboolean dt_exif_prefetch_supported(const char *path)
++{
++  if(!path) return FALSE;
++  const char *extension = strrchr(path, '.');
++  return extension && !g_ascii_strcasecmp(extension, ".orf");
++}
++
++dt_exif_prefetch_t *dt_exif_prefetch_prepare(const char *path)
++{
++  std::unique_ptr<dt_exif_prefetch_t> prefetch(new(std::nothrow) dt_exif_prefetch_t);
++  if(!prefetch) return NULL;
++  prefetch->path = g_strdup(path ? path : "");
++  if(!prefetch->path) return prefetch.release();
++  if(!path)
++  {
++    _exif_prefetch_set_error(prefetch.get(), "no metadata source path");
++    return prefetch.release();
++  }
++  if(!dt_exif_prefetch_supported(path))
++  {
++    _exif_prefetch_set_error(prefetch.get(), "metadata prefetch is supported only for ORF files");
++    return prefetch.release();
++  }
++  try
++  {
++    prefetch->image = _read_metadata(path, prefetch->file);
++  }
++  catch(const Exiv2::AnyError &e)
++  {
++    _exif_prefetch_set_error(prefetch.get(), e.what());
++  }
++  catch(const std::exception &e)
++  {
++    _exif_prefetch_set_error(prefetch.get(), e.what());
++  }
++  catch(...)
++  {
++    _exif_prefetch_set_error(prefetch.get(), "unknown metadata prefetch failure");
++  }
++  return prefetch.release();
++}
++
++void dt_exif_prefetch_set(dt_exif_prefetch_t *prefetch)
++{
++  _exif_prefetch = prefetch;
++}
++
++void dt_exif_prefetch_free(dt_exif_prefetch_t *prefetch)
++{
++  if(_exif_prefetch == prefetch) _exif_prefetch = NULL;
++  delete prefetch;
++}
++
+ static void _exif_import_tags(dt_image_t *img, Exiv2::XmpData::iterator &pos);
+ 
+ static void _read_xmp_timestamps(Exiv2::XmpData &xmpData,
+@@ -2117,9 +2341,11 @@ void dt_exif_img_check_additional_tags(dt_image_t *img,
+ 
+   try
+   {
+-    std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(WIDEN(filename)));
++    // tags only: a prefix read, where a whole-file read cost every raw load
++    // a second read of the file
++    FileData file;
++    std::unique_ptr<Exiv2::Image> image(_read_metadata(filename, file));
+     assert(image.get() != 0);
+-    read_metadata_threadsafe(image);
+     Exiv2::ExifData &exifData = image->exifData();
+     if(!exifData.empty())
+     {
+@@ -3273,19 +3499,157 @@ gboolean dt_exif_read_from_blob(dt_image_t *img,
+   }
+ }
+ 
+-/**
+- * Get the largest possible thumbnail from the image
+- */
+-gboolean dt_exif_get_thumbnail(const char *path,
++// inspect JPEG headers by seeking over segments, without reading compressed pixels
++static bool _jpeg_dimensions(Exiv2::BasicIo &io, const size_t offset, const size_t length,
++                             unsigned int &width, unsigned int &height)
++{
++  unsigned char bytes[7];
++  if(length < 4 || io.seek(offset, Exiv2::BasicIo::beg) || io.read(bytes, 2) != 2
++     || bytes[0] != 0xff || bytes[1] != 0xd8)
++    return false;
++  size_t at = 2;
++  for(int markers = 0; markers < 1024 && at + 4 <= length; markers++)
++  {
++    if(io.seek(offset + at, Exiv2::BasicIo::beg) || io.read(bytes, 4) != 4 || bytes[0] != 0xff)
++      return false;
++    const unsigned int marker = bytes[1];
++    if(marker == 0xff) { at++; continue; }
++    if(marker == 0xda || marker == 0xd9) return false;
++    const size_t segment = ((size_t)bytes[2] << 8) | bytes[3];
++    if(segment < 2 || segment > length - at - 2) return false;
++    if(marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc)
++    {
++      if(segment < 8 || io.read(bytes, 5) != 5) return false;
++      height = ((unsigned int)bytes[1] << 8) | bytes[2];
++      width = ((unsigned int)bytes[3] << 8) | bytes[4];
++      return width > 0 && height > 0;
++    }
++    at += 2 + segment;
++  }
++  return false;
++}
++
++static bool _read_jpeg_thumbnail(Exiv2::Image &image, const int target,
++                                 uint8_t **buffer, size_t *size, char **mime_type)
++{
++  auto &io = image.io();
++  if(io.open()) return false;
++  Exiv2::IoCloser closer(io);
++  const size_t length = io.size();
++  std::vector<std::pair<size_t, size_t>> ranges;
++  const auto add_range = [&](const uint64_t offset, const uint64_t bytes)
++  {
++    if(bytes > 0 && offset <= length && bytes <= length - offset)
++      ranges.emplace_back(offset, bytes);
++  };
++  const auto &exif = image.exifData();
++  const auto number = [&](const std::string &key) -> int64_t
++  {
++    const auto pos = exif.findKey(Exiv2::ExifKey(key));
++    return pos != exif.end() && pos->count() == 1 ? pos->toLong() : -1;
++  };
++  // these TIFF groups use absolute offsets; maker-note offsets can have
++  // vendor-specific bases and stay with the general Exiv2 fallback
++  const char *groups[] = { "Image", "Image2", "Image3", "Thumbnail", "SubThumb1",
++                           "SubImage1", "SubImage2", "SubImage3", "SubImage4" };
++  for(const auto group : groups)
++  {
++    const std::string prefix = std::string("Exif.") + group + ".";
++    add_range(number(prefix + "JPEGInterchangeFormat"), number(prefix + "JPEGInterchangeFormatLength"));
++    const auto compression = number(prefix + "Compression");
++    const auto photometric = number(prefix + "PhotometricInterpretation");
++    if((compression == 6 || compression == 7)
++       && (photometric == 2 || photometric == 6
++           || (!strcmp(group, "Image") && image.mimeType() == "image/x-canon-cr2")))
++      add_range(number(prefix + "StripOffsets"), number(prefix + "StripByteCounts"));
++  }
++  for(const auto &preview : image.nativePreviews())
++    if(preview.mimeType_ == "image/jpeg" && preview.filter_.empty())
++      add_range(preview.position_, preview.size_);
++
++  size_t best_offset = 0, best_length = 0;
++  uint64_t best_pixels = UINT64_MAX;
++  for(const auto &range : ranges)
++  {
++    unsigned int width = 0, height = 0;
++    if(_jpeg_dimensions(io, range.first, range.second, width, height)
++       && std::max(width, height) >= (unsigned int)target)
++    {
++      const uint64_t pixels = (uint64_t)width * height;
++      if(pixels < best_pixels)
++      {
++        best_offset = range.first;
++        best_length = range.second;
++        best_pixels = pixels;
++      }
++    }
++  }
++  std::vector<uint8_t> embedded;
++  const char *data_keys[] = { "Exif.Thumbnail.JPEGInterchangeFormat",
++                              "Exif.NikonPreview.JPEGInterchangeFormat",
++                              "Exif.Pentax.PreviewOffset", "Exif.PentaxDng.PreviewOffset",
++                              "Exif.SamsungPreview.JPEGInterchangeFormat" };
++  for(const auto key : data_keys)
++  {
++    const auto pos = exif.findKey(Exiv2::ExifKey(key));
++    if(pos == exif.end() || !pos->sizeDataArea()) continue;
++    const auto data = pos->dataArea();
++#if EXIV2_TEST_VERSION(0,28,0)
++    const auto data_bytes = data.c_data();
++    const size_t data_size = data.size();
++#else
++    const auto data_bytes = data.pData_;
++    const size_t data_size = data.size_;
++#endif
++    Exiv2::MemIo jpeg(data_bytes, data_size);
++    unsigned int width = 0, height = 0;
++    if(_jpeg_dimensions(jpeg, 0, data_size, width, height)
++       && std::max(width, height) >= (unsigned int)target && (uint64_t)width * height < best_pixels)
++    {
++      best_pixels = (uint64_t)width * height;
++      best_length = data_size;
++      embedded.assign(data_bytes, data_bytes + data_size);
++    }
++  }
++  if(!best_length) return false;
++  auto bytes = std::unique_ptr<uint8_t, decltype(&free)>((uint8_t *)malloc(best_length), free);
++  if(!bytes) return false;
++  if(!embedded.empty())
++    memcpy(bytes.get(), embedded.data(), best_length);
++  else if(io.seek(best_offset, Exiv2::BasicIo::beg) || (size_t)io.read(bytes.get(), best_length) != best_length)
++    return false;
++  *mime_type = strdup("image/jpeg");
++  if(!*mime_type) return false;
++  *size = best_length;
++  *buffer = bytes.release();
++  return true;
++}
++
++gboolean dt_exif_get_thumbnail_sized(const char *path,
+                                uint8_t **buffer,
+                                size_t *size,
+-                               char **mime_type)
++                               char **mime_type,
++                               const int target)
+ {
+   try
+   {
+-    std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(WIDEN(path)));
+-    assert(image.get() != 0);
+-    read_metadata_threadsafe(image);
++    FileData file;
++    std::unique_ptr<Exiv2::Image> image;
++    if(target > 0)
++    {
++      image = _read_metadata(path, file);
++      if(image && _read_jpeg_thumbnail(*image, target, buffer, size, mime_type))
++        return FALSE;
++    }
++    // a prefix parse keeps its ReadFileIo, so the preview loaders below read
++    // the rest of the file only when there is a preview to load: a file
++    // without one, such as a merged DNG, is not read whole for nothing
++    if(!image)
++    {
++      image = _open_read(path, file);
++      assert(image.get() != 0);
++      read_metadata_threadsafe(image);
++    }
+ 
+     // Get a list of preview images available in the image. The list is sorted
+     // by the preview image pixel size, starting with the smallest preview.
+@@ -3298,10 +3662,14 @@ gboolean dt_exif_get_thumbnail(const char *path,
+       return TRUE;
+     }
+ 
+-    // Select the largest one
+-    // FIXME: We could probably select a smaller thumbnail to match the mip size
+-    //        we actually want to create. Is it really much faster though?
+     Exiv2::PreviewProperties selected = list.back();
++    if(target > 0)
++      for(const auto &candidate : list)
++        if(std::max(candidate.width_, candidate.height_) >= (size_t)target)
++        {
++          selected = candidate;
++          break;
++        }
+ 
+     // Get the selected preview image
+     Exiv2::PreviewImage preview = loader.getPreviewImage(selected);
+@@ -3332,6 +3700,11 @@ gboolean dt_exif_get_thumbnail(const char *path,
+   }
+ }
+ 
++gboolean dt_exif_get_thumbnail(const char *path, uint8_t **buffer, size_t *size, char **mime_type)
++{
++  return dt_exif_get_thumbnail_sized(path, buffer, size, mime_type, 0);
++}
++
+ /* Read the metadata of an image.
+  * XMP data trumps IPTC data trumps EXIF data.
+  */
+@@ -3354,9 +3727,28 @@ gboolean dt_exif_read(dt_image_t *img,
+ 
+   try
+   {
+-    std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(WIDEN(path)));
+-    assert(image.get() != 0);
+-    read_metadata_threadsafe(image);
++    FileData file;
++    std::unique_ptr<Exiv2::Image> image_owner;
++    Exiv2::Image *image = NULL;
++    if(_exif_prefetch && !_exif_prefetch->consumed && path
++       && _exif_prefetch->path && !strcmp(_exif_prefetch->path, path))
++    {
++      dt_exif_prefetch_t *prefetched = _exif_prefetch;
++      prefetched->consumed = true;
++      if(!prefetched->image)
++      {
++        dt_print(DT_DEBUG_IMAGEIO, "[dt_exif_read] prefetched metadata failed for %s: %s",
++                 path, prefetched->error ? prefetched->error : "unknown metadata prefetch failure");
++        return TRUE;
++      }
++      image = prefetched->image.get();
++    }
++    else
++    {
++      image_owner = _read_metadata(path, file);
++      image = image_owner.get();
++    }
++    assert(image != NULL);
+     bool res = true;
+ 
+     // EXIF metadata
+@@ -3419,9 +3811,9 @@ gboolean dt_exif_get_dimensions(const char *path, int *width, int *height)
+ {
+   try
+   {
+-    std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(WIDEN(path)));
++    FileData file;
++    std::unique_ptr<Exiv2::Image> image(_read_metadata(path, file));
+     if(!image.get()) return FALSE;
+-    read_metadata_threadsafe(image);
+     const int w = (int)image->pixelWidth();
+     const int h = (int)image->pixelHeight();
+     if(w <= 0 || h <= 0) return FALSE;
+@@ -3446,7 +3838,6 @@ gboolean dt_exif_xmp_write_neural_restore(const char *path, const char *task)
+   {
+     std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(WIDEN(path)));
+     if(!image.get()) return FALSE;
+-    read_metadata_threadsafe(image);
+     image->xmpData()["Xmp.darktable.neural_restore"] = task;
+     write_metadata_threadsafe(image);
+     return TRUE;
+@@ -3469,7 +3860,6 @@ int dt_exif_write_blob(uint8_t *blob,
+   {
+     std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(WIDEN(path)));
+     assert(image.get() != 0);
+-    read_metadata_threadsafe(image);
+     Exiv2::ExifData &imgExifData = image->exifData();
+     Exiv2::ExifData blobExifData;
+     Exiv2::ExifParser::decode(blobExifData, blob, size);
+@@ -3550,7 +3940,8 @@ int dt_exif_read_blob(uint8_t **buf,
+   *buf = NULL;
+   try
+   {
+-    std::unique_ptr<Exiv2::Image> image(Exiv2::ImageFactory::open(WIDEN(path)));
++    FileData file;
++    std::unique_ptr<Exiv2::Image> image(_open_read(path, file));
+     assert(image.get() != 0);
+     read_metadata_threadsafe(image);
+     Exiv2::ExifData &exifData = image->exifData();
+@@ -6649,8 +7040,9 @@ gboolean dt_exif_xmp_attach_export(const dt_imgid_t imgid,
+     try
+     {
+       // Initialize XMP and IPTC data with the one from the original file.
++      FileData input_file;
+       std::unique_ptr<Exiv2::Image> input_image
+-        (Exiv2::ImageFactory::open(WIDEN(input_filename)));
++        (_open_read(input_filename, input_file));
+       if(input_image.get() != 0)
+       {
+         read_metadata_threadsafe(input_image);
+@@ -7117,6 +7509,15 @@ void dt_exif_get_basic_data(const uint8_t *data,
+ static void _exif_log_handler(const int log_level,
+                               const char *message)
+ {
++  if(_reading_prefix)
++  {
++    // TIFF pixel strip payloads are not metadata; missing directories,
++    // maker notes and out-of-line values must retry with more bytes
++    if(log_level >= Exiv2::LogMsg::warn
++       && !(strstr(message, ": Strip ") && strstr(message, "outside of the data area; ignored")))
++      _prefix_incomplete = true;
++    return;
++  }
+   if(log_level >= Exiv2::LogMsg::level())
+   {
+     // We don't seem to need \n in the format string as Exiv2 includes it
+diff --git a/src/common/exif.h b/src/common/exif.h
+index b7617404e6..3d3f88361d 100644
+--- a/src/common/exif.h
++++ b/src/common/exif.h
+@@ -80,6 +80,18 @@ void dt_exif_sanitize_datetime(char *datetime);
+  * struct. returns TRUE if no success. */
+ gboolean dt_exif_read(dt_image_t *img, const char *path);
+ 
++/** Experimental ORF preparation, without image/cache/database mutations.
++ * prepare() owns its file bytes and parsed metadata and may run on a worker.
++ * After that worker completes, set() borrows the result on the importing
++ * thread; its next matching dt_exif_read() consumes it once. Keep it alive
++ * through that call, then set(NULL) and free(). Failure results avoid rereads.
++ * The caller must bound outstanding preparations; Exiv2's lock is retained. */
++typedef struct dt_exif_prefetch_t dt_exif_prefetch_t;
++gboolean dt_exif_prefetch_supported(const char *path);
++dt_exif_prefetch_t *dt_exif_prefetch_prepare(const char *path);
++void dt_exif_prefetch_set(dt_exif_prefetch_t *prefetch);
++void dt_exif_prefetch_free(dt_exif_prefetch_t *prefetch);
++
+ /** the pixel dimensions of `path`, from its metadata alone: no pixels are
+     decoded. Unlike dt_exif_read(), it reads no IPTC, XMP or other metadata
+     (creator, rights, tags, GPS), which --harvest-masks-xmp promises not to
+@@ -129,6 +141,8 @@ void dt_exif_apply_default_metadata(dt_image_t *img);
+ 
+ /** fetch largest exif thumbnail jpg bytestream into buffer. Returns TRUE in case of any error */
+ gboolean dt_exif_get_thumbnail(const char *path, uint8_t **buffer, size_t *size, char **mime_type);
++gboolean dt_exif_get_thumbnail_sized(const char *path, uint8_t **buffer, size_t *size, char **mime_type,
++                                     const int target);
+ 
+ /** thread safe init and cleanup. */
+ void dt_exif_init();
+diff --git a/src/common/mipmap_cache.c b/src/common/mipmap_cache.c
+index 7dd8953a57..2a95a43e2b 100644
+--- a/src/common/mipmap_cache.c
++++ b/src/common/mipmap_cache.c
+@@ -1588,8 +1588,8 @@ static void _init_8(uint8_t *buf,
+     {
+       uint8_t *tmp = 0;
+       int32_t thumb_width, thumb_height;
+-      res = dt_imageio_large_thumbnail(filename, &tmp, &thumb_width, &thumb_height,
+-                                       color_space);
++      res = dt_imageio_thumbnail(filename, &tmp, &thumb_width, &thumb_height,
++                                 color_space, MAX(wd, ht));
+       if(!res)
+       {
+         // use embedded JPEG if it is large enough or conf requests
+diff --git a/src/develop/pixelpipe_cache.c b/src/develop/pixelpipe_cache.c
+index 53672781d1..aaa39d15bf 100644
+--- a/src/develop/pixelpipe_cache.c
++++ b/src/develop/pixelpipe_cache.c
+@@ -23,6 +23,18 @@
+ #include "libs/colorpicker.h"
+ #include <stdlib.h>
+ 
++static __thread gboolean _cache_trace = FALSE;
++
++void dt_dev_pixelpipe_cache_trace_set(const gboolean enabled)
++{
++  _cache_trace = enabled;
++}
++
++gboolean dt_dev_pixelpipe_cache_trace_enabled(void)
++{
++  return _cache_trace;
++}
++
+ gboolean dt_dev_pixelpipe_cache_init(dt_dev_pixelpipe_t *pipe,
+                                      const int entries,
+                                      const size_t size,
+@@ -33,6 +45,7 @@ gboolean dt_dev_pixelpipe_cache_init(dt_dev_pixelpipe_t *pipe,
+   cache->entries = entries;
+   cache->allmem = cache->max_allmem = cache->hits = cache->calls = cache->tests = 0;
+   cache->mem_fraction = fraction;
++  for(int k = 0; k < 3; k++) cache->checkpoints[k] = DT_INVALID_HASH;
+ 
+   const size_t csize = sizeof(void *) + sizeof(size_t) + sizeof(dt_iop_buffer_dsc_t) + 2*sizeof(int32_t) + sizeof(uint64_t);
+   cache->data = (void **) calloc(entries, csize);
+@@ -214,6 +227,12 @@ static int _get_oldest_cacheline(dt_dev_pixelpipe_cache_t *cache,
+   for(int k = DT_PIPECACHE_MIN; k < cache->entries; k++)
+   {
+     gboolean older = (cache->used[k] > age) && (k != cache->lastline);
++    if(older && mode == DT_CACHETEST_PLAIN && cache->hash[k] != DT_INVALID_HASH)
++    {
++      // scaled checkpoints survive ordinary churn, but remain eligible for memory cleanup
++      for(int c = 0; c < 3; c++)
++        if(cache->checkpoints[c] == cache->hash[k]) older = FALSE;
++    }
+     if(older)
+     {
+       if(mode == DT_CACHETEST_USED)         older = cache->data[k] != NULL;
+@@ -332,6 +351,11 @@ gboolean dt_dev_pixelpipe_cache_get(dt_dev_pixelpipe_t *pipe,
+   // Check both for free and non-matching (and grow or shrink buffer).
+   const int cline = _get_cacheline(pipe);
+ 
++  dt_print_pipe(_cache_trace ? DT_DEBUG_ALWAYS : DT_DEBUG_PIPE, "cache replace", pipe, module, DT_DEVICE_NONE, NULL, NULL,
++                "pipe=%p line=%d old_hash=%" PRIx64 " old_bytes=%zu old_order=%d age=%d new_hash=%" PRIx64,
++                (void *)pipe, cline, cache->hash[cline], cache->size[cline], cache->ioporder[cline],
++                cache->used[cline], hash);
++
+   if(((cache->entries == DT_PIPECACHE_MIN) && (cache->size[cline] < size))
+      || ((cache->entries > DT_PIPECACHE_MIN) && (cache->size[cline] != size)))
+   {
+@@ -386,6 +410,9 @@ void dt_dev_pixelpipe_cache_invalidate_later(dt_dev_pixelpipe_t *pipe,
+   {
+     if((cache->ioporder[k] >= order) && (cache->hash[k] != DT_INVALID_HASH))
+     {
++      dt_print_pipe(_cache_trace ? DT_DEBUG_ALWAYS : DT_DEBUG_PIPE, "cache invalidate", pipe, NULL, DT_DEVICE_NONE, NULL, NULL,
++                    "pipe=%p line=%d hash=%" PRIx64 " order=%d boundary=%d reason=%s",
++                    (void *)pipe, k, cache->hash[k], cache->ioporder[k], order, info ? info : "unspecified");
+       cache->hash[k] = DT_INVALID_HASH;
+       invalidated++;
+     }
+@@ -420,6 +447,24 @@ void dt_dev_pixelpipe_important_cacheline(const dt_dev_pixelpipe_t *pipe,
+   }
+ }
+ 
++void dt_dev_pixelpipe_retain_checkpoint(dt_dev_pixelpipe_t *pipe,
++                                       const void *data,
++                                       const size_t size)
++{
++  dt_dev_pixelpipe_cache_t *cache = &pipe->cache;
++  for(int k = DT_PIPECACHE_MIN; k < cache->entries; k++)
++  {
++    if(cache->data[k] != data || cache->size[k] != size || cache->hash[k] == DT_INVALID_HASH)
++      continue;
++    int slot = 2;
++    for(int c = 0; c < 3; c++)
++      if(cache->checkpoints[c] == cache->hash[k]) slot = c;
++    for(int c = slot; c > 0; c--) cache->checkpoints[c] = cache->checkpoints[c - 1];
++    cache->checkpoints[0] = cache->hash[k];
++    return;
++  }
++}
++
+ void dt_dev_pixelpipe_invalidate_cacheline(const dt_dev_pixelpipe_t *pipe,
+                                            const void *data,
+                                            const char *info)
+@@ -429,6 +474,9 @@ void dt_dev_pixelpipe_invalidate_cacheline(const dt_dev_pixelpipe_t *pipe,
+   {
+     if(cache->data[k] == data && cache->hash[k] != DT_INVALID_HASH)
+     {
++      dt_print_pipe(_cache_trace ? DT_DEBUG_ALWAYS : DT_DEBUG_PIPE, "cache invalidate", pipe, NULL, pipe->devid, NULL, NULL,
++                    "pipe=%p line=%d hash=%" PRIx64 " order=%d reason=%s",
++                    (void *)pipe, k, cache->hash[k], cache->ioporder[k], info ? info : "unspecified");
+       cache->hash[k] = DT_INVALID_HASH;
+       if(info)
+         dt_print_pipe(DT_DEBUG_PIPE, "invalidate cacheline", pipe, NULL, pipe->devid, NULL, NULL,
+@@ -459,6 +507,9 @@ void dt_dev_pixelpipe_clear_cacheline(dt_dev_pixelpipe_t *pipe,
+   {
+     if(cache->data[k] == data)
+     {
++      dt_print_pipe(_cache_trace ? DT_DEBUG_ALWAYS : DT_DEBUG_PIPE, "cache clear", pipe, NULL, pipe->devid, NULL, NULL,
++                    "pipe=%p line=%d hash=%" PRIx64 " bytes=%zu reason=%s",
++                    (void *)pipe, k, cache->hash[k], cache->size[k], info ? info : "unspecified");
+       _free_cacheline(cache, k);
+       if(info)
+         dt_print_pipe(DT_DEBUG_PIPE | DT_DEBUG_VERBOSE,
+@@ -522,6 +573,10 @@ void dt_dev_pixelpipe_cache_checkmem(dt_dev_pixelpipe_t *pipe, const gboolean tr
+     const int k = _get_oldest_cacheline(cache, DT_CACHETEST_USED);
+     if(k == 0) break;
+ 
++    dt_print_pipe(_cache_trace ? DT_DEBUG_ALWAYS : DT_DEBUG_PIPE, "cache evict", pipe, NULL, DT_DEVICE_NONE, NULL, NULL,
++                  "pipe=%p line=%d hash=%" PRIx64 " bytes=%zu order=%d age=%d trim=%d lowmem=%d limit=%zu",
++                  (void *)pipe, k, cache->hash[k], cache->size[k], cache->ioporder[k], cache->used[k],
++                  trim, lowmem, trim_limit);
+     freed += _free_cacheline(cache, k);
+     free_cnt++;
+   }
+diff --git a/src/develop/pixelpipe_cache.h b/src/develop/pixelpipe_cache.h
+index 20358e4796..8ca2e03b66 100644
+--- a/src/develop/pixelpipe_cache.h
++++ b/src/develop/pixelpipe_cache.h
+@@ -20,6 +20,10 @@
+ 
+ #include <inttypes.h>
+ 
++// request-scoped headless diagnostics; background workers keep their own disabled flag
++void dt_dev_pixelpipe_cache_trace_set(const gboolean enabled);
++gboolean dt_dev_pixelpipe_cache_trace_enabled(void);
++
+ struct dt_dev_pixelpipe_t;
+ struct dt_iop_buffer_dsc_t;
+ struct dt_iop_roi_t;
+@@ -44,6 +48,7 @@ typedef struct dt_dev_pixelpipe_cache_t
+   int32_t *ioporder;
+   uint64_t calls;
+   int32_t lastline;
++  dt_hash_t checkpoints[3];
+   // profiling
+   uint64_t tests;
+   uint64_t hits;
+@@ -87,6 +92,9 @@ void dt_dev_pixelpipe_cache_invalidate_later(struct dt_dev_pixelpipe_t *pipe, co
+ /** makes this buffer very important after it has been pulled from the cache. */
+ void dt_dev_pixelpipe_important_cacheline(const struct dt_dev_pixelpipe_t *pipe, const void *data, const size_t size);
+ 
++/** retain up to three scaled headless checkpoints against ordinary replacement */
++void dt_dev_pixelpipe_retain_checkpoint(struct dt_dev_pixelpipe_t *pipe, const void *data, const size_t size);
++
+ /** mark the given cache line as invalid or to be ignored */
+ void dt_dev_pixelpipe_invalidate_cacheline(const struct dt_dev_pixelpipe_t *pipe, const void *data, const char *info);
+ 
+diff --git a/src/develop/pixelpipe_hb.c b/src/develop/pixelpipe_hb.c
+index ed901b838e..fa325dc274 100644
+--- a/src/develop/pixelpipe_hb.c
++++ b/src/develop/pixelpipe_hb.c
+@@ -290,6 +290,8 @@ static gboolean _dev_pixelpipe_init_cached(dt_dev_pixelpipe_t *pipe,
+   pipe->cache_obsolete_order = INT_MAX;
+   pipe->backbuf = NULL;
+   pipe->frame = NULL;
++  pipe->output_sink = NULL;
++  pipe->output_sink_user = NULL;
+   pipe->output_imgid = NO_IMGID;
+ 
+   memset(&pipe->scharr, 0, sizeof(dt_dev_detail_mask_t));
+@@ -2392,6 +2394,19 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+       && !pipe->nocache
+       && dt_dev_pixelpipe_cache_available(pipe, hash, bufsize);
+ 
++  // separate upstream parameter identity from geometry when tracing repeated raw work
++  const gboolean trace_cache = dt_dev_pixelpipe_cache_trace_enabled();
++  if((trace_cache || (darktable.unmuted & DT_DEBUG_PIPE))
++     && !dev->gui_attached && module
++     && (!strcmp(module->op, "demosaic") || !strcmp(module->op, "demosaicscale")))
++    dt_print_pipe(trace_cache ? DT_DEBUG_ALWAYS : DT_DEBUG_PIPE, "checkpoint lookup", pipe, module, pipe->devid,
++                  NULL, roi_out,
++                  "pipe=%p run=%" PRIu64 " hash=%" PRIx64 " state=%" PRIx64
++                  " bytes=%zu hit=%d nocache=%d masking=%d detail=%d scharr=%" PRIx64,
++                  (void *)pipe, pipe->runs, hash, dt_dev_pixelpipe_cache_hash(NULL, pipe, pos),
++                  bufsize, cache_available, pipe->nocache, pipe->mask_display,
++                  pipe->want_detail_mask, pipe->scharr.hash);
++
+   if(cache_available)
+   {
+     dt_dev_pixelpipe_cache_get(pipe, hash, bufsize,
+@@ -2721,14 +2736,25 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+ 
+   */
+   const gboolean has_focus = module == dt_dev_gui_module() && module->enabled;
+-  const gboolean last_history = darktable.develop->history_last_module == module;
++  // a pipe without a gui (Immage's engine) has no focus, so its own
++  // develop's last edited module is the hint
++  const gboolean last_history = darktable.develop->history_last_module == module
++                                || (!dev->gui_attached && dev->history_last_module == module);
+   const gboolean iop_wanting = module->flags() & IOP_FLAGS_WRITE_PIPECACHE_IN;
++  // retain the scaled output, not demosaicscale's full-resolution input
++  // skipped pieces forward that same buffer without processing it
++  GList *previous = dev->gui_attached ? NULL : g_list_previous(pieces);
++  while(previous && _skip_piece_on_tags(previous->data)) previous = g_list_previous(previous);
++  const gboolean scaled_input = previous
++    && !strcmp(((dt_dev_pixelpipe_iop_t *)previous->data)->module->op, "demosaicscale");
++  const gboolean cache_hint = dev->gui_attached
++    ? has_focus || last_history || iop_wanting
++    : last_history || scaled_input;
+   const gboolean important_input =
+           dt_pipe_no_mask_display(pipe)
+             && dt_pipe_is_screen(pipe)
+             && !dt_pipe_is_fast(pipe)
+-            && dev->gui_attached
+-            && (has_focus || last_history || iop_wanting);
++            && cache_hint;
+ 
+ #ifdef HAVE_OPENCL
+ 
+@@ -3535,12 +3561,15 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+   if(important_input && input)
+   {
+     dt_print_pipe(DT_DEBUG_PIPE,
+-                "importance hint", pipe, module, pipe->devid, &roi_in, NULL, "%s%s%s",
++                "importance hint", pipe, module, pipe->devid, &roi_in, NULL, "%s%s%s%s",
+                 last_history ? "last_history " : "",
+                 has_focus ? "focus " : "",
+-                iop_wanting ? "iop_flags " : "");
++                iop_wanting ? "iop_flags " : "",
++                scaled_input ? "scaled_input " : "");
+ 
+     dt_dev_pixelpipe_important_cacheline(pipe, input, roi_in.width * roi_in.height * in_bpp);
++    if(scaled_input && !pipe->nocache)
++      dt_dev_pixelpipe_retain_checkpoint(pipe, input, roi_in.width * roi_in.height * in_bpp);
+   }
+ 
+   if(dt_pipe_mask_display(pipe))
+@@ -3998,7 +4027,15 @@ restart:
+   // terminate. a screen pipe publishes a frame, a copy: the cache line it
+   // comes from is not pinned and changes with the next run
+   dt_frame_t *frame = NULL;
+-  if(dt_pipe_is_screen(pipe))
++  // Consume cache pixels synchronously before cache reporting can reclaim them.
++  // The sink shows them as they are, so a soft proof's or a working RGB's
++  // output is published as a frame, for the reader to convert as a window does.
++  const gboolean use_sink = pipe->output_sink && dt_pipe_is_screen(pipe)
++    && dt_color_encoding_same_content(&pipe->output_encoding, &pipe->output.device);
++  gboolean sink_ok = TRUE;
++  if(use_sink)
++    sink_ok = pipe->output_sink(pipe->output_sink_user, buf, width, height);
++  else if(dt_pipe_is_screen(pipe))
+   {
+     dt_frame_geometry_t geometry = { .width = width, .height = height, .scale = scale };
+     for(int i = 0; i < 6; i++) geometry.zoom_pos[i] = pts[i] * pipe->iscale;
+@@ -4016,14 +4053,16 @@ restart:
+ 
+   dt_pthread_mutex_lock(&pipe->backbuf_mutex);
+   pipe->backbuf_hash = dt_dev_pixelpipe_cache_hash(&roi, pipe, pos);
+-  if(frame)
++  // Always replaced: after a sink run or a failed allocation, an older frame
++  // must not look like this run's output.
++  if(dt_pipe_is_screen(pipe))
+   {
+     dt_frame_t *old = pipe->frame;
+     pipe->frame = frame;
+     frame = old;
+     pipe->output_imgid = pipe->image.id;
+   }
+-  else if(!dt_pipe_is_screen(pipe))
++  else
+     pipe->backbuf = buf;
+   pipe->backbuf_width = width;
+   pipe->backbuf_height = height;
+@@ -4034,6 +4073,8 @@ restart:
+   if(!claimed)
+     dt_dev_pixelpipe_cache_report(pipe);
+ 
++  if(!sink_ok) return TRUE;
++
+   dt_print_pipe(DT_DEBUG_PIPE, "pipe finished",
+                 pipe, NULL, old_devid, &roi, NULL, "'%s' ID=%i",
+                 pipe->image.filename, pipe->image.id);
+@@ -4271,6 +4312,28 @@ static inline gboolean _distort_piece_roi(const dt_dev_pixelpipe_iop_t *piece)
+   return missing;
+ }
+ 
++/* a piece's processed rois are set only when it processes; on a pipe cache
++   hit it and every piece before it keep an older run's rois. Distorting a
++   mask through such a chain can make a piece read a roi_in larger than the
++   buffer the previous piece wrote, so refuse the mask instead of reading
++   past it (lens.cc _distort_mask_md crashed so)
++*/
++static gboolean _mask_input_fits(const dt_dev_pixelpipe_iop_t *piece,
++                                 const dt_iop_roi_t *roi,
++                                 const size_t have_floats,
++                                 const char *kind)
++{
++  const size_t want = (size_t)roi->width * roi->height;
++  if(want <= have_floats) return TRUE;
++
++  dt_print_pipe(DT_DEBUG_ALWAYS,
++                "MASK INPUT TOO SMALL",
++                piece->pipe, piece->module, DT_DEVICE_NONE, roi, NULL,
++                "%s mask holds %zu floats, roi_in wants %zu",
++                kind, have_floats, want);
++  return FALSE;
++}
++
+ static inline gboolean _empty_finalscale(const dt_dev_pixelpipe_iop_t *piece)
+ {
+   return dt_iop_module_is_finalscale(piece->module)
+@@ -4468,6 +4531,11 @@ float *dt_dev_get_raster_mask(dt_dev_pixelpipe_iop_t *piece,
+             dt_iop_roi_t *roo = &it_piece->processed_roi_out;
+             const size_t num_floats = (size_t)roo->width * roo->height;
+ 
++            // inmask_floats is 0 while inmask is the source mask: its size
++            // is not recorded, so it cannot be checked
++            if(inmask_floats && !_mask_input_fits(it_piece, roi, inmask_floats, "raster"))
++              goto failure;
++
+             float *out = _ensure_distort_buf(piece->pipe, buf_idx, num_floats);
+             if(!out)
+             {
+@@ -4770,6 +4838,8 @@ float *dt_dev_distort_detail_mask(dt_dev_pixelpipe_iop_t *piece,
+     start_data = src;
+     start_roi = &pipe->scharr.roi;
+   }
++  // the cached and the scharr mask both hold exactly their roi
++  size_t inmask_floats = (size_t)start_roi->width * start_roi->height;
+ 
+   // walk forward using ping-pong buffers
+   int buf_idx = 0;
+@@ -4786,6 +4856,9 @@ float *dt_dev_distort_detail_mask(dt_dev_pixelpipe_iop_t *piece,
+         dt_iop_roi_t *roo = &it_piece->processed_roi_out;
+         const size_t num_floats = (size_t)roo->width * roo->height;
+ 
++        if(!_mask_input_fits(it_piece, roi, inmask_floats, "detail"))
++          goto failure;
++
+         float *out = _ensure_distort_buf(pipe, buf_idx, num_floats);
+         if(!out)
+           goto failure;
+@@ -4804,6 +4877,7 @@ float *dt_dev_distort_detail_mask(dt_dev_pixelpipe_iop_t *piece,
+         _update_detail_mask_cache(it_piece, out, roo, src_hash);
+ 
+         inmask = out;
++        inmask_floats = num_floats;
+         final_roi = roo;
+         buf_idx = 1 - buf_idx;
+       }
+diff --git a/src/develop/pixelpipe_hb.h b/src/develop/pixelpipe_hb.h
+index 925780b0bc..d98e4f0e5f 100644
+--- a/src/develop/pixelpipe_hb.h
++++ b/src/develop/pixelpipe_hb.h
+@@ -284,6 +284,11 @@ typedef struct dt_dev_pixelpipe_t
+   dt_dev_pixelpipe_status_t status;
+   gboolean loading;
+   gboolean input_changed;
++  // Optional synchronous consumer of a screen pipe's float RGBA output, used
++  // in place of a frame when the pixels are in the device's encoding. Source
++  // is valid only during the call.
++  gboolean (*output_sink)(void *user, const float *pixels, int width, int height);
++  void *output_sink_user;
+   // output: the last frame a screen pipe published, under backbuf_mutex
+   // (dt_dev_pixelpipe_frame()), which holds its geometry; the last
+   // module's output for the others. the size describes either
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index 1cfc959931..39dd6ea753 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -88,6 +88,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <tiffio.h>
+ #include <strings.h>
+ 
+ #ifdef USE_LUA
+@@ -672,12 +673,98 @@ dt_image_flags_t dt_imageio_get_type_from_extension(const char *extension)
+   return 0;
+ }
+ 
+-// load a full-res thumbnail:
+-gboolean dt_imageio_large_thumbnail(const char *filename,
++// Exiv2 wraps DNG's JPEG-compressed TIFF strips in a TIFF preview. Decode
++// that container with the libtiff already used for photo input, without
++// requiring ImageMagick or a temporary file.
++typedef struct dt_preview_tiff_t
++{
++  const uint8_t *data;
++  size_t size, pos;
++} dt_preview_tiff_t;
++
++static tmsize_t _preview_tiff_read(thandle_t handle, void *out, tmsize_t length)
++{
++  dt_preview_tiff_t *mem = (dt_preview_tiff_t *)handle;
++  if(length < 0) return -1;
++  const size_t count = MIN((size_t)length, mem->size - mem->pos);
++  memcpy(out, mem->data + mem->pos, count);
++  mem->pos += count;
++  return count;
++}
++
++static tmsize_t _preview_tiff_write(thandle_t handle, void *data, tmsize_t length)
++{
++  return -1;
++}
++
++static toff_t _preview_tiff_seek(thandle_t handle, toff_t offset, int whence)
++{
++  dt_preview_tiff_t *mem = (dt_preview_tiff_t *)handle;
++  const size_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? mem->pos : mem->size;
++  // TIFF represents backwards relative seeks in the unsigned offset type.
++  const int64_t delta = (int64_t)offset;
++  if(whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) return (toff_t)-1;
++  if(delta < -(int64_t)base || delta > (int64_t)(mem->size - base)) return (toff_t)-1;
++  mem->pos = base + delta;
++  return mem->pos;
++}
++
++static int _preview_tiff_close(thandle_t handle) { return 0; }
++static toff_t _preview_tiff_size(thandle_t handle)
++{
++  return ((dt_preview_tiff_t *)handle)->size;
++}
++static int _preview_tiff_map(thandle_t handle, void **data, toff_t *size) { return 0; }
++static void _preview_tiff_unmap(thandle_t handle, void *data, toff_t size) {}
++
++static gboolean _preview_tiff_decode(const uint8_t *data, size_t size, uint8_t **buffer,
++                                     int32_t *width, int32_t *height)
++{
++  if(size > INT64_MAX) return FALSE;
++  dt_preview_tiff_t mem = { data, size, 0 };
++  TIFF *tif = TIFFClientOpen("embedded preview", "rm", (thandle_t)&mem,
++                           _preview_tiff_read, _preview_tiff_write, _preview_tiff_seek,
++                           _preview_tiff_close, _preview_tiff_size,
++                           _preview_tiff_map, _preview_tiff_unmap);
++  if(!tif) return FALSE;
++  uint32_t w = 0, h = 0;
++  gboolean ok = FALSE;
++  // Bound the decoded preview to 256 MiB, including hostile dimensions.
++  if(TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &w) && TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &h)
++     && w && h && (uint64_t)w * h <= 64 * 1024 * 1024)
++  {
++    uint32_t *pixels = (uint32_t *)dt_alloc_align_uint8((size_t)w * h * 4);
++    // The caller applies the photo's orientation, just as for JPEG previews.
++    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
++    if(pixels && TIFFReadRGBAImageOriented(tif, w, h, pixels, ORIENTATION_TOPLEFT, 1))
++    {
++      for(size_t i = 0; i < (size_t)w * h; i++)
++      {
++        const uint32_t pixel = pixels[i];
++        uint8_t *out = (uint8_t *)(pixels + i);
++        out[0] = TIFFGetR(pixel);
++        out[1] = TIFFGetG(pixel);
++        out[2] = TIFFGetB(pixel);
++        out[3] = 255;
++      }
++      *buffer = (uint8_t *)pixels;
++      *width = w;
++      *height = h;
++      ok = TRUE;
++    }
++    else dt_free_align(pixels);
++  }
++  TIFFClose(tif);
++  return ok;
++}
++
++// load an embedded preview, using JPEG scaled decoding when a size is requested
++gboolean dt_imageio_thumbnail(const char *filename,
+                                     uint8_t **buffer,
+                                     int32_t *width,
+                                     int32_t *height,
+-                                    dt_colorspaces_color_profile_type_t *color_space)
++                                    dt_colorspaces_color_profile_type_t *color_space,
++                                    const int target)
+ {
+   int res = TRUE;
+ 
+@@ -685,8 +772,8 @@ gboolean dt_imageio_large_thumbnail(const char *filename,
+   char *mime_type = NULL;
+   size_t bufsize;
+ 
+-  // get the biggest thumb from exif
+-  if(dt_exif_get_thumbnail(filename, &buf, &bufsize, &mime_type))
++  // get a preview large enough for the requested thumbnail
++  if(dt_exif_get_thumbnail_sized(filename, &buf, &bufsize, &mime_type, target))
+     goto error;
+ 
+   if(strcmp(mime_type, "image/jpeg") == 0)
+@@ -696,8 +783,25 @@ gboolean dt_imageio_large_thumbnail(const char *filename,
+     if(dt_imageio_jpeg_decompress_header(buf, bufsize, &jpg))
+       goto error;
+ 
++    if(target > 0)
++    {
++      for(unsigned int denom = 8; denom >= 2; denom /= 2)
++        if((MAX(jpg.width, jpg.height) + denom - 1) / denom >= (unsigned int)target)
++        {
++          jpg.dinfo.scale_num = 1;
++          jpg.dinfo.scale_denom = denom;
++          break;
++        }
++      jpg.width = (jpg.width + jpg.dinfo.scale_denom - 1) / jpg.dinfo.scale_denom;
++      jpg.height = (jpg.height + jpg.dinfo.scale_denom - 1) / jpg.dinfo.scale_denom;
++    }
++
+     *buffer = dt_alloc_align_uint8((size_t)4 * jpg.width * jpg.height);
+-    if(!*buffer) goto error;
++    if(!*buffer)
++    {
++      jpeg_destroy_decompress(&jpg.dinfo);
++      goto error;
++    }
+ 
+     *width = jpg.width;
+     *height = jpg.height;
+@@ -713,6 +817,12 @@ gboolean dt_imageio_large_thumbnail(const char *filename,
+ 
+     res = FALSE;
+   }
++  else if(strcmp(mime_type, "image/tiff") == 0
++          && _preview_tiff_decode(buf, bufsize, buffer, width, height))
++  {
++    *color_space = DT_COLORSPACE_SRGB;
++    res = FALSE;
++  }
+   else
+   {
+ #ifdef HAVE_GRAPHICSMAGICK
+@@ -842,6 +952,13 @@ error:
+   return res;
+ }
+ 
++gboolean dt_imageio_large_thumbnail(const char *filename, uint8_t **buffer,
++                                    int32_t *width, int32_t *height,
++                                    dt_colorspaces_color_profile_type_t *color_space)
++{
++  return dt_imageio_thumbnail(filename, buffer, width, height, color_space, 0);
++}
++
+ gboolean dt_imageio_has_mono_preview(const char *filename)
+ {
+   dt_colorspaces_color_profile_type_t color_space;
+diff --git a/src/imageio/imageio_common.h b/src/imageio/imageio_common.h
+index 55f7df6f6c..75bda2b8fa 100644
+--- a/src/imageio/imageio_common.h
++++ b/src/imageio/imageio_common.h
+@@ -164,6 +164,11 @@ gboolean dt_imageio_large_thumbnail(const char *filename,
+                                int32_t *height,
+                                dt_colorspaces_color_profile_type_t *color_space);
+ 
++// a thumbnail decoded no smaller than target on its longest edge; 0 keeps full size
++gboolean dt_imageio_thumbnail(const char *filename, uint8_t **buffer,
++                               int32_t *width, int32_t *height,
++                               dt_colorspaces_color_profile_type_t *color_space, const int target);
++
+ // lookup maker and model, dispatch lookup to rawspeed or libraw
+ gboolean dt_imageio_lookup_makermodel(const char *maker,
+                                       const char *model,
+diff --git a/src/imageio/imageio_dng.c b/src/imageio/imageio_dng.c
+index ae52e12a36..ded8241e43 100644
+--- a/src/imageio/imageio_dng.c
++++ b/src/imageio/imageio_dng.c
+@@ -31,6 +31,8 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <setjmp.h>
++#include <jpeglib.h>
+ #include <tiffio.h>
+ 
+ #ifdef _WIN32
+@@ -327,6 +329,165 @@ static int _write_full_preview_subifd(TIFF *tif,
+   return 0;
+ }
+ 
++// float [0, 1] normalized camRGB -> uint16 [0, 65535]. BlackLevel=0 and
++// WhiteLevel=65535 let the re-importer recover the [0, 1] range via the
++// standard raw normalization (val - black) / (white - black)
++static inline uint16_t _dng_linear_u16(const float v)
++{
++  return (uint16_t)(CLAMPS(v * 65535.0f, 0.0f, 65535.0f) + 0.5f);
++}
++
++// DNG lossless JPEG (TIFF compression 7) needs libjpeg-turbo >= 3.0 for
++// 16-bit lossless; older libraries keep the uncompressed raw IFD
++#if defined(LIBJPEG_TURBO_VERSION_NUMBER) && LIBJPEG_TURBO_VERSION_NUMBER >= 3000000
++#define DNG_LOSSLESS 1
++#define DNG_TILE 256
++
++typedef struct _dng_jerr_t
++{
++  struct jpeg_error_mgr pub;
++  jmp_buf jump;
++} _dng_jerr_t;
++
++// the default error_exit would exit() the whole process
++static void _dng_jpeg_error_exit(j_common_ptr cinfo)
++{
++  longjmp(((_dng_jerr_t *)cinfo->err)->jump, 1);
++}
++
++static void _dng_jpeg_silent(j_common_ptr cinfo)
++{
++}
++
++// encode one DNG tile (tile_w x tile_h x spp samples, already padded) as a
++// lossless JPEG with predictor 1. for a Bayer tile (spp == 1) the rows are
++// coded as 2 interleaved components of half the width, so each sample is
++// predicted from a neighbor of the same CFA color; this is what rawspeed
++// (LJpegDecoder) and other DNG readers expect
++static int _encode_lossless_tile(const uint16_t *tile,
++                                 const int tile_w,
++                                 const int tile_h,
++                                 const int spp,
++                                 uint8_t **out,
++                                 unsigned long *out_len)
++{
++  struct jpeg_compress_struct c;
++  _dng_jerr_t jerr;
++  c.err = jpeg_std_error(&jerr.pub);
++  jerr.pub.error_exit = _dng_jpeg_error_exit;
++  jerr.pub.output_message = _dng_jpeg_silent;
++  *out = NULL;
++  *out_len = 0;
++  if(setjmp(jerr.jump))
++  {
++    jpeg_destroy_compress(&c);
++    free(*out);
++    *out = NULL;
++    return 1;
++  }
++  jpeg_create_compress(&c);
++  jpeg_mem_dest(&c, out, out_len);
++  const int comps = (spp == 1) ? 2 : spp;
++  c.image_width = tile_w / (spp == 1 ? 2 : 1);
++  c.image_height = tile_h;
++  c.input_components = comps;
++  c.in_color_space = JCS_UNKNOWN;
++  jpeg_set_defaults(&c);
++  jpeg_set_colorspace(&c, JCS_UNKNOWN);
++  jpeg_enable_lossless(&c, 1, 0);
++  c.data_precision = 16;
++  c.optimize_coding = TRUE;
++  jpeg_start_compress(&c, FALSE);
++  while(c.next_scanline < c.image_height)
++  {
++    uint16_t *row = (uint16_t *)tile + (size_t)c.next_scanline * tile_w * spp;
++    jpeg16_write_scanlines(&c, &row, 1);
++  }
++  jpeg_finish_compress(&c);
++  jpeg_destroy_compress(&c);
++  return 0;
++}
++
++// encode the whole raw plane as DNG_TILE sized lossless JPEG tiles, in
++// parallel. edge tiles replicate the last column and row, readers crop to
++// the image size. the samples come from `pix`, or else are converted from
++// the floats in `rgb` tile by tile, so no uint16 copy of a whole linear
++// image is held. returns 0 and one buffer per tile, or 1 with nothing left
++static int _encode_lossless_tiles(const uint16_t *pix,
++                                  const float *rgb,
++                                  const int width,
++                                  const int height,
++                                  const int spp,
++                                  uint8_t ***bufs,
++                                  unsigned long **lens)
++{
++  const int tiles_x = (width + DNG_TILE - 1) / DNG_TILE;
++  const int tiles_y = (height + DNG_TILE - 1) / DNG_TILE;
++  const int n = tiles_x * tiles_y;
++  uint8_t **b = g_try_malloc0_n(n, sizeof(uint8_t *));
++  unsigned long *l = g_try_malloc0_n(n, sizeof(unsigned long));
++  if(!b || !l)
++  {
++    g_free(b);
++    g_free(l);
++    return 1;
++  }
++  DT_OMP_FOR()
++  for(int t = 0; t < n; t++)
++  {
++    const int x0 = (t % tiles_x) * DNG_TILE;
++    const int y0 = (t / tiles_x) * DNG_TILE;
++    uint16_t *tile = g_try_malloc((size_t)DNG_TILE * DNG_TILE * spp * sizeof(uint16_t));
++    if(!tile) continue;
++    for(int y = 0; y < DNG_TILE; y++)
++    {
++      const size_t row = (size_t)MIN(y0 + y, height - 1) * width * spp;
++      uint16_t *dst = tile + (size_t)y * DNG_TILE * spp;
++      for(int x = 0; x < DNG_TILE; x++)
++        for(int c = 0; c < spp; c++)
++        {
++          const size_t k = row + (size_t)MIN(x0 + x, width - 1) * spp + c;
++          dst[x * spp + c] = pix ? pix[k] : _dng_linear_u16(rgb[k]);
++        }
++    }
++    if(_encode_lossless_tile(tile, DNG_TILE, DNG_TILE, spp, &b[t], &l[t]))
++      b[t] = NULL;
++    g_free(tile);
++  }
++  for(int t = 0; t < n; t++)
++    if(!b[t])
++    {
++      for(int i = 0; i < n; i++) free(b[i]);
++      g_free(b);
++      g_free(l);
++      return 1;
++    }
++  *bufs = b;
++  *lens = l;
++  return 0;
++}
++
++// write the tiles; the compression and tile tags are set here, after the
++// encoding succeeded, so a failure leaves the IFD free for the plain path.
++// the tiles go in with TIFFWriteRawTile so libtiff's own JPEG codec, which
++// has no 16-bit lossless mode, never touches the data
++static int _write_lossless_tiles(TIFF *tif,
++                                 const int width,
++                                 const int height,
++                                 uint8_t **bufs,
++                                 unsigned long *lens)
++{
++  const int n = ((width + DNG_TILE - 1) / DNG_TILE) * ((height + DNG_TILE - 1) / DNG_TILE);
++  int res = 0;
++  for(int t = 0; t < n && res == 0; t++)
++    if(TIFFWriteRawTile(tif, t, bufs[t], (tmsize_t)lens[t]) < 0) res = 1;
++  for(int t = 0; t < n; t++) free(bufs[t]);
++  g_free(bufs);
++  g_free(lens);
++  return res;
++}
++#endif
++
+ int dt_imageio_dng_write_cfa_bayer(const char *filename,
+                                    const uint16_t *cfa,
+                                    int width,
+@@ -396,9 +557,24 @@ int dt_imageio_dng_write_cfa_bayer(const char *filename,
+   TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+   TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_CFA);
+   TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
+-  TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
++  gboolean lossless = FALSE;
++#ifdef DNG_LOSSLESS
++  uint8_t **tile_bufs = NULL;
++  unsigned long *tile_lens = NULL;
++  lossless = !_encode_lossless_tiles(cfa, NULL, width, height, 1, &tile_bufs, &tile_lens);
++  if(lossless)
++  {
++    TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
++    TIFFSetField(tif, TIFFTAG_TILEWIDTH, (uint32_t)DNG_TILE);
++    TIFFSetField(tif, TIFFTAG_TILELENGTH, (uint32_t)DNG_TILE);
++  }
++#endif
++  if(!lossless)
++  {
++    TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
++    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0));
++  }
+   TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
+-  TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0));
+   // shared metadata only on single-IFD layout — canonical has it on IFD0
+   if(!canonical)
+     _set_dng_shared_metadata(tif, img);
+@@ -474,9 +650,13 @@ int dt_imageio_dng_write_cfa_bayer(const char *filename,
+   TIFFSetField(tif, TIFFTAG_DEFAULTCROPORIGIN, default_crop_origin);
+   TIFFSetField(tif, TIFFTAG_DEFAULTCROPSIZE, default_crop_size);
+ 
+-  // scanline write
+   int res = 0;
+-  for(int y = 0; y < height && res == 0; y++)
++#ifdef DNG_LOSSLESS
++  if(lossless)
++    res = _write_lossless_tiles(tif, width, height, tile_bufs, tile_lens);
++#endif
++  // scanline write
++  for(int y = 0; y < height && res == 0 && !lossless; y++)
+   {
+     const uint16_t *row = cfa + (size_t)y * width;
+     if(TIFFWriteScanline(tif, (void *)row, y, 0) < 0)
+@@ -582,9 +762,24 @@ int dt_imageio_dng_write_linear(const char *filename,
+   TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+   TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, 34892);  // LinearRaw
+   TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
+-  TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
++  gboolean lossless = FALSE;
++#ifdef DNG_LOSSLESS
++  uint8_t **tile_bufs = NULL;
++  unsigned long *tile_lens = NULL;
++  lossless = !_encode_lossless_tiles(NULL, rgb, width, height, 3, &tile_bufs, &tile_lens);
++  if(lossless)
++  {
++    TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
++    TIFFSetField(tif, TIFFTAG_TILEWIDTH, (uint32_t)DNG_TILE);
++    TIFFSetField(tif, TIFFTAG_TILELENGTH, (uint32_t)DNG_TILE);
++  }
++#endif
++  if(!lossless)
++  {
++    TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
++    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0));
++  }
+   TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
+-  TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0));
+   if(!canonical)
+     _set_dng_shared_metadata(tif, img);
+ 
+@@ -613,32 +808,18 @@ int dt_imageio_dng_write_linear(const char *filename,
+   TIFFSetField(tif, TIFFTAG_DEFAULTCROPORIGIN, default_crop_origin);
+   TIFFSetField(tif, TIFFTAG_DEFAULTCROPSIZE, default_crop_size);
+ 
+-  // scanline write: float [0, 1] normalized camRGB -> uint16
+-  //     [0, 65535]. BlackLevel=0 and WhiteLevel=65535 let the
+-  //     re-importer recover the [0, 1] range via the standard raw
+-  //     normalization (val - black) / (white - black)
+-  const float clip_hi = 65535.0f;
+-  uint16_t *scan = g_try_malloc((size_t)width * 3 * sizeof(uint16_t));
+   int res = 0;
+-  if(!scan)
+-  {
+-    TIFFClose(tif);
+-    g_unlink(filename);
+-    return 1;
+-  }
+-  for(int y = 0; y < height && res == 0; y++)
++#ifdef DNG_LOSSLESS
++  if(lossless)
++    res = _write_lossless_tiles(tif, width, height, tile_bufs, tile_lens);
++#endif
++  // scanline write, converting a row at a time (_dng_linear_u16)
++  uint16_t *scan = lossless ? NULL : g_try_malloc((size_t)width * 3 * sizeof(uint16_t));
++  if(!lossless && !scan) res = 1;
++  for(int y = 0; y < height && res == 0 && !lossless; y++)
+   {
+     const float *row = rgb + (size_t)y * width * 3;
+-    for(int x = 0; x < width; x++)
+-    {
+-      for(int c = 0; c < 3; c++)
+-      {
+-        float adc = row[x * 3 + c] * 65535.0f;
+-        if(adc < 0.0f) adc = 0.0f;
+-        if(adc > clip_hi) adc = clip_hi;
+-        scan[x * 3 + c] = (uint16_t)(adc + 0.5f);
+-      }
+-    }
++    for(int i = 0; i < width * 3; i++) scan[i] = _dng_linear_u16(row[i]);
+     if(TIFFWriteScanline(tif, scan, y, 0) < 0) res = 1;
+   }
+   g_free(scan);
+diff --git a/src/imageio/imageio_jpeg.c b/src/imageio/imageio_jpeg.c
+index 01120a4b89..6912622ba5 100644
+--- a/src/imageio/imageio_jpeg.c
++++ b/src/imageio/imageio_jpeg.c
+@@ -154,7 +154,7 @@ int dt_imageio_jpeg_decompress_header(const void *in, size_t length, dt_imageio_
+ static int decompress_jsc(dt_imageio_jpeg_t *jpg, uint8_t *out)
+ {
+   uint8_t *tmp = out;
+-  while(jpg->dinfo.output_scanline < jpg->dinfo.image_height)
++  while(jpg->dinfo.output_scanline < jpg->dinfo.output_height)
+   {
+     if(jpeg_read_scanlines(&(jpg->dinfo), &tmp, 1) != 1)
+     {
+@@ -173,14 +173,14 @@ static int decompress_plain(dt_imageio_jpeg_t *jpg, uint8_t *out)
+   if(!row_pointer[0])
+     return 1;
+   uint8_t *tmp = out;
+-  while(jpg->dinfo.output_scanline < jpg->dinfo.image_height)
++  while(jpg->dinfo.output_scanline < jpg->dinfo.output_height)
+   {
+     if(jpeg_read_scanlines(&(jpg->dinfo), row_pointer, 1) != 1)
+     {
+       dt_free_align(row_pointer[0]);
+       return 1;
+     }
+-    for(unsigned int i = 0; i < jpg->dinfo.image_width; i++)
++    for(unsigned int i = 0; i < jpg->dinfo.output_width; i++)
+     {
+       for(int k = 0; k < 3; k++) tmp[4 * i + k] = row_pointer[0][3 * i + k];
+     }
+@@ -617,7 +617,7 @@ int dt_imageio_jpeg_read_header(const char *filename, dt_imageio_jpeg_t *jpg)
+ static int read_jsc(dt_imageio_jpeg_t *jpg, uint8_t *out)
+ {
+   uint8_t *tmp = out;
+-  while(jpg->dinfo.output_scanline < jpg->dinfo.image_height)
++  while(jpg->dinfo.output_scanline < jpg->dinfo.output_height)
+   {
+     if(jpeg_read_scanlines(&(jpg->dinfo), &tmp, 1) != 1)
+     {
+@@ -636,7 +636,7 @@ static int read_plain(dt_imageio_jpeg_t *jpg, uint8_t *out)
+   if(!row_pointer[0])
+     return 1;
+   uint8_t *tmp = out;
+-  while(jpg->dinfo.output_scanline < jpg->dinfo.image_height)
++  while(jpg->dinfo.output_scanline < jpg->dinfo.output_height)
+   {
+     if(jpeg_read_scanlines(&(jpg->dinfo), row_pointer, 1) != 1)
+     {
+@@ -645,7 +645,7 @@ static int read_plain(dt_imageio_jpeg_t *jpg, uint8_t *out)
+       fclose(jpg->f);
+       return 1;
+     }
+-    for(unsigned int i = 0; i < jpg->dinfo.image_width; i++)
++    for(unsigned int i = 0; i < jpg->dinfo.output_width; i++)
+       for(int k = 0; k < 3; k++) tmp[4 * i + k] = row_pointer[0][3 * i + k];
+     tmp += 4 * jpg->width;
+   }
+diff --git a/src/imageio/imageio_tiff.c b/src/imageio/imageio_tiff.c
+index b92768d02c..20c006236a 100644
+--- a/src/imageio/imageio_tiff.c
++++ b/src/imageio/imageio_tiff.c
+@@ -389,10 +389,10 @@ dt_imageio_retval_t dt_imageio_open_tiff(dt_image_t *img,
+ 
+ #ifdef _WIN32
+   wchar_t *wfilename = g_utf8_to_utf16(filename, -1, NULL, NULL, NULL);
+-  t.tiff = TIFFOpenW(wfilename, "rb");
++  t.tiff = TIFFOpenW(wfilename, "rbm");
+   g_free(wfilename);
+ #else
+-  t.tiff = TIFFOpen(filename, "rb");
++  t.tiff = TIFFOpen(filename, "rbm");
+ #endif
+ 
+   if(t.tiff == NULL) return DT_IMAGEIO_LOAD_FAILED;
+@@ -610,10 +610,10 @@ int dt_imageio_tiff_read_profile(const char *filename, uint8_t **out)
+ 
+ #ifdef _WIN32
+   wchar_t *wfilename = g_utf8_to_utf16(filename, -1, NULL, NULL, NULL);
+-  tiff = TIFFOpenW(wfilename, "rb");
++  tiff = TIFFOpenW(wfilename, "rbm");
+   g_free(wfilename);
+ #else
+-  tiff = TIFFOpen(filename, "rb");
++  tiff = TIFFOpen(filename, "rbm");
+ #endif
+ 
+   if(tiff == NULL) return 0;
+diff --git a/src/iop/spektrafilm.c b/src/iop/spektrafilm.c
+--- a/src/iop/spektrafilm.c
++++ b/src/iop/spektrafilm.c
+@@ -97,7 +97,8 @@
+ #include "common/spektra_core.h"
+ #include "common/spektra_sim.h"
+ 
+-DT_MODULE_INTROSPECTION(3, dt_iop_spektrafilm_params_t)
++#include "film_grade.h"
++DT_MODULE_INTROSPECTION(4, dt_iop_spektrafilm_params_t)
+ 
+ /* Spatial-scale constants, micrometres on film unless noted (see the LUT
+    module for the full rationale; these are shared with modify_roi_in() and
+@@ -410,6 +411,9 @@
+      wide and the soft range carries the part worth dragging through */
+   float scan_black_level;      // $MIN: -0.1 $MAX: 1.0 $DEFAULT: 0.01 $DESCRIPTION: "black level"
+   float scan_white_level;      // $MIN: 0.0 $MAX: 1.0 $DEFAULT: 0.98 $DESCRIPTION: "white level"
++  gboolean grade_on;           // $DEFAULT: FALSE $DESCRIPTION: "grade over AgX"
++  float grade_color;           // $MIN: 0.f $MAX: 100.f $DEFAULT: 100.f $DESCRIPTION: "film color"
++  float grade_tone;            // $MIN: 0.f $MAX: 100.f $DEFAULT: 0.f $DESCRIPTION: "film tone"
+ } dt_iop_spektrafilm_params_t;
+ 
+ /* one discovered profile: stock (= file base name), display name, stage */
+@@ -921,10 +925,19 @@
+                   int32_t *new_params_size,
+                   int *new_version)
+ {
+-  if(old_version != 1 && old_version != 2) return 1;
++  if(old_version < 1 || old_version > 3) return 1;
+ 
+   dt_iop_spektrafilm_params_t *n = calloc(1, sizeof(dt_iop_spektrafilm_params_t));
+   if(!n) return 1;
++  n->grade_color = 100.f;
++  *new_params = n;
++  *new_params_size = sizeof(dt_iop_spektrafilm_params_t);
++  *new_version = 4;
++  if(old_version == 3)
++  {
++    memcpy(n, old_params, offsetof(dt_iop_spektrafilm_params_t, grade_on));
++    return 0;
++  }
+   const size_t head = offsetof(dt_iop_spektrafilm_params_v2_t, quality);
+   const size_t tail = offsetof(dt_iop_spektrafilm_params_v2_t, halation_on);
+   memcpy(n, old_params, head);
+@@ -955,9 +968,6 @@
+      which is why this cannot be done in the resolver */
+   if(!n->lut_hash) n->lut_hash = SF_FIRST_PUBLISHED_LUT_HASH;
+ 
+-  *new_params = n;
+-  *new_params_size = sizeof(dt_iop_spektrafilm_params_t);
+-  *new_version = 3;
+   return 0;
+ }
+ 
+@@ -1555,6 +1565,7 @@
+   dt_iop_spektrafilm_data_t *d = (dt_iop_spektrafilm_data_t *)piece->data;
+   if(!d) return;
+   d->p = *(dt_iop_spektrafilm_params_t *)p1;
++  if(d->p.grade_on) piece->process_cl_ready = FALSE;
+   /* Only the preview pipe reports status to the module banner; see the field's
+      declaration. Re-set on every commit because a pipe can be rebuilt. */
+   d->self = dt_pipe_is_preview(pipe) ? self : NULL;
+@@ -2449,6 +2460,11 @@
+ 
+   const dt_iop_order_iccprofile_info_t *const work_profile
+       = dt_ioppr_get_pipe_work_profile_info(piece->pipe);
++  if(d && d->p.grade_on && d->p.grade_color == 0.f && d->p.grade_tone == 0.f)
++  {
++    _passthrough(in, out, w, oh, ow, ox, oy);
++    return;
++  }
+   sf_sim_t *sim = (d && work_profile) ? _ensure_sim(d, work_profile) : NULL;
+   if(!sim)
+   {
+@@ -2838,9 +2854,10 @@
+     sf_unsharp_mask3(plane, w, h, d->p.scan_usm_sigma * preview_scale, d->p.scan_usm_amount,
+                      buf_b);
+ 
++  const float peak = fmaxf(1.f, piece->pipe->output_headroom);
+ #ifdef _OPENMP
+ #pragma omp parallel for default(none) shared(plane)                                              \
+-    firstprivate(out, in, w, iw, ow, oh, ox, oy, wx, wy) schedule(static) num_threads(darktable.num_openmp_threads)
++    firstprivate(out, in, w, iw, ow, oh, ox, oy, wx, wy, d, work_profile, peak) schedule(static) num_threads(darktable.num_openmp_threads)
+ #endif
+   for(int y = 0; y < oh; y++)
+     for(int x = 0; x < ow; x++)
+@@ -2852,7 +2869,11 @@
+       o[2] = pl[2];
+       /* alpha from the input ROI, where the output window sits at the
+          buffer's offset plus its origin */
+-      o[3] = in[((size_t)(y + oy + wy) * iw + (x + ox + wx)) * 4 + 3];
++      const float *base = in + ((size_t)(y + oy + wy) * iw + (x + ox + wx)) * 4;
++      o[3] = base[3];
++      if(d->p.grade_on)
++        immage_film_grade(base, o, work_profile->matrix_in[1],
++                          d->p.grade_color / 100.f, d->p.grade_tone / 100.f, peak);
+     }
+ 
+   dt_free_align(plane);
+@@ -4154,6 +4175,29 @@
+   if(curp && unbound) p->pack_hash = curp;
+ }
+ 
++/* Immage uses the same pack selection and identity as the GUI and renderer.
++   exported as iop_api.h exports the module API, not with G_MODULE_EXPORT:
++   on Windows that is dllexport, and one dllexport in a DLL stops MinGW
++   exporting every other symbol, init and dt_module_dt_version included, so
++   darktable would skip loading the module */
++#pragma GCC visibility push(default)
++gboolean immage_spektra_edit_pack(dt_iop_module_t *self, char *dir, size_t size);
++void immage_spektra_stamp(dt_iop_module_t *self);
++gboolean immage_spektra_presets_published(void);
++#pragma GCC visibility pop
++
++gboolean immage_spektra_edit_pack(dt_iop_module_t *self,
++                                  char *dir,
++                                  size_t size)
++{
++  return _edit_pack_dir(self->params, dir, size, NULL) != SF_EDIT_PACK_NONE;
++}
++
++void immage_spektra_stamp(dt_iop_module_t *self)
++{
++  _stamp_lut_hash(self);
++}
++
+ /* both halves of the hanatos sensitivity adaptation belong to the irradiance
+    formula; sf_sim_build() does not run them for a reflectance table. Shown
+    inert there rather than left live, which would offer two switches that
+@@ -5199,6 +5243,11 @@
+   return sf_fetch_pack_is_published(dir);
+ }
+ 
++gboolean immage_spektra_presets_published(void)
++{
++  return _presets_published();
++}
++
+ void init_presets(dt_iop_module_so_t *self)
+ {
+   /* The scene-referred preset below exists only under one workflow, so the
+diff --git a/src/iop/toneequal.c b/src/iop/toneequal.c
+--- a/src/iop/toneequal.c
++++ b/src/iop/toneequal.c
+@@ -202,7 +202,20 @@
+   int iterations;
+   dt_iop_luminance_mask_method_t method;
+   dt_iop_toneequalizer_filter_t details;
++  gboolean immage_display_mask;
+ } dt_iop_toneequalizer_data_t;
++
++#pragma GCC visibility push(default)
++void immage_toneequal_display_mask(dt_dev_pixelpipe_iop_t *piece, gboolean display);
++gboolean immage_toneequal_histogram(const dt_dev_pixelpipe_iop_t *piece, const float *rgb,
++                                    const dt_iop_roi_t *roi, int *bins, size_t count);
++#pragma GCC visibility pop
++
++void immage_toneequal_display_mask(dt_dev_pixelpipe_iop_t *piece, gboolean display)
++{
++  dt_iop_toneequalizer_data_t *data = piece->data;
++  data->immage_display_mask = display;
++}
+
+
+ typedef struct dt_iop_toneequalizer_global_data_t
+@@ -1179,15 +1192,10 @@
+   }
+
+   // Display output
+-  if(self->dev->gui_attached && dt_pipe_is_full(piece->pipe))
+-  {
+-    if(mask_display)
+-    {
+-      display_luminance_mask(in, luminance, out, roi_in, roi_out);
+-      piece->pipe->mask_display = DT_DEV_PIXELPIPE_DISPLAY_PASSTHRU;
+-    }
+-    else
+-      apply_toneequalizer(in, luminance, out, roi_in, roi_out, d);
++  if(d->immage_display_mask || (mask_display && self->dev->gui_attached && dt_pipe_is_full(piece->pipe)))
++  {
++    display_luminance_mask(in, luminance, out, roi_in, roi_out);
++    piece->pipe->mask_display = DT_DEV_PIXELPIPE_DISPLAY_PASSTHRU;
+   }
+   else
+   {
+@@ -2096,6 +2104,29 @@
+     // store the max numbers of elements in bins for later normalization
+     *max_histogram = histogram[i] > *max_histogram ? histogram[i] : *max_histogram;
+   }
++}
++
++gboolean immage_toneequal_histogram(const dt_dev_pixelpipe_iop_t *piece, const float *rgb,
++                                    const dt_iop_roi_t *roi, int *bins, size_t count)
++{
++  const dt_iop_toneequalizer_data_t *data = piece->data;
++  if(count != UI_SAMPLES || roi->width < 1 || roi->height < 1
++     || data->method < DT_TONEEQ_MEAN || data->method >= DT_TONEEQ_LAST)
++    return FALSE;
++  const size_t pixels = (size_t)roi->width * roi->height;
++  float *mask = dt_alloc_align_float(pixels);
++  if(!mask) return FALSE;
++  compute_luminance_mask(rgb, mask, roi->width, roi->height, data);
++  // Map non-finite and non-positive samples to the lower histogram tail
++  // before log2f and the conversion to an integer bin.
++  DT_OMP_FOR_SIMD()
++  for(size_t i = 0; i < pixels; i++)
++    if(!isfinite(mask[i]) || mask[i] <= 0.f) mask[i] = 0x1p-10f;
++  int peak;
++  float low, high;
++  compute_log_histogram_and_stats(mask, bins, pixels, &peak, &low, &high);
++  dt_free_align(mask);
++  return TRUE;
+ }
+
+ static inline void update_histogram(dt_iop_module_t *const self)
+@@ -2468,48 +2499,12 @@
+   dt_iop_color_picker_reset(self, TRUE);
+ }
+
+-static void auto_adjust_exposure_boost(GtkWidget *quad, dt_iop_module_t *self)
+-{
+-  dt_iop_toneequalizer_params_t *p = self->params;
+-  dt_iop_toneequalizer_gui_data_t *g = self->gui_data;
+-
+-  DT_GUARD_GUI_UPDATE();
+-
+-  dt_iop_request_focus(self);
+-
+-  if(!self->enabled)
+-  {
+-    // activate module and do nothing
+-    DT_ENTER_GUI_UPDATE();
+-    dt_bauhaus_slider_set(g->exposure_boost, p->exposure_boost);
+-    DT_LEAVE_GUI_UPDATE();
+-
+-    invalidate_luminance_cache(self);
+-    dt_dev_add_history_item(darktable.develop, self, TRUE);
+-    return;
+-  }
+-
+-  dt_iop_gui_enter_critical_section(self);
+-  if(!g->luminance_valid || dt_pipe_processing(self->dev->full.pipe) || !g->histogram_valid)
+-  {
+-    dt_iop_gui_leave_critical_section(self);
+-    dt_control_log(_("wait for the preview to finish recomputing"));
+-    return;
+-  }
+-
+-  // The goal is to get the exposure distribution centered on the equalizer view
+-  // to spread it over as many nodes as possible for better exposure control.
+-  // Controls nodes are between -8 and 0 EV,
+-  // so we aim at centering the exposure distribution on -4 EV
+-
+-  g->histogram_valid = FALSE;
+-
+-  update_histogram(self);
+-  dt_iop_gui_leave_critical_section(self);
+-
++static float _auto_exposure_boost(const dt_iop_toneequalizer_params_t *p,
++                                  const float low, const float high)
++{
+   // calculate exposure correction
+-  const float fd_new = exp2f(g->histogram_first_decile);
+-  const float ld_new = exp2f(g->histogram_last_decile);
++  const float fd_new = exp2f(low);
++  const float ld_new = exp2f(high);
+   const float e = exp2f(p->exposure_boost);
+   const float c = exp2f(p->contrast_boost);
+   // revert current transformation
+@@ -2521,7 +2516,132 @@
+   const float s2 = exp2f(-1.0) - CONTRAST_FULCRUM;
+   const float mix = fd_old * s2 +  ld_old * s1;
+
+-  p->exposure_boost = log2f(CONTRAST_FULCRUM * (s1 + s2) / mix);
++  return log2f(CONTRAST_FULCRUM * (s1 + s2) / mix);
++}
++
++static float _auto_contrast_boost(const dt_iop_toneequalizer_params_t *p,
++                                  const float low, const float high)
++{
++  // calculate contrast correction
++  const float fd_new = exp2f(low);
++  const float ld_new = exp2f(high);
++  const float e = exp2f(p->exposure_boost);
++  float c = exp2f(p->contrast_boost);
++  // revert current transformation
++  const float fd_old = ((fd_new - CONTRAST_FULCRUM) / c + CONTRAST_FULCRUM) / e;
++  const float ld_old = ((ld_new - CONTRAST_FULCRUM) / c + CONTRAST_FULCRUM) / e;
++
++  // calculate correction
++  const float s1 = CONTRAST_FULCRUM - exp2f(-7.0);
++  const float s2 = exp2f(-1.0) - CONTRAST_FULCRUM;
++  const float mix = fd_old * s2 +  ld_old * s1;
++
++  c = log2f(mix / (CONTRAST_FULCRUM * (ld_old - fd_old)) / c);
++
++  // when adding contrast, blur filters modify the histogram in a way
++  // difficult to predict here we implement a heuristic correction
++  // based on a set of images and regression analysis
++  if(p->details == DT_TONEEQ_EIGF && c > 0.0f)
++  {
++    const float correction = -0.0276f + 0.01823 * p->feathering + (0.7566f - 1.0f) * c;
++    if(p->feathering < 5.0f)
++      c += correction;
++    else if(p->feathering < 10.0f)
++      c += correction * (2.0f - p->feathering / 5.0f);
++  }
++  else if(p->details == DT_TONEEQ_GUIDED && c > 0.0f)
++      c = 0.0235f + 1.1225f * c;
++
++  return p->contrast_boost + c;
++}
++
++// The headless engine supplies a whole-image preview at this module's input.
++#pragma GCC visibility push(default)
++gboolean immage_toneequal_auto(const dt_dev_pixelpipe_iop_t *piece,
++                               const float *rgb, const dt_iop_roi_t *roi,
++                               const gboolean contrast, float *value);
++#pragma GCC visibility pop
++
++gboolean immage_toneequal_auto(const dt_dev_pixelpipe_iop_t *piece,
++                               const float *rgb, const dt_iop_roi_t *roi,
++                               const gboolean contrast, float *value)
++{
++  const dt_iop_toneequalizer_params_t *p = piece->module->params;
++  const dt_iop_toneequalizer_data_t *data = piece->data;
++  if((contrast && p->details != DT_TONEEQ_GUIDED && p->details != DT_TONEEQ_EIGF)
++     || data->method < DT_TONEEQ_MEAN || data->method >= DT_TONEEQ_LAST)
++    return FALSE;
++  const size_t pixels = (size_t)roi->width * roi->height;
++  // A smaller histogram has no samples in either of the two tails.
++  if(pixels < 20) return FALSE;
++  float *mask = dt_alloc_align_float(pixels);
++  if(!mask) return FALSE;
++
++  // The caller supplies the just-processed ROI, with the filter radius
++  // already set by modify_roi_in().
++  compute_luminance_mask(rgb, mask, roi->width, roi->height, data);
++  for(size_t i = 0; i < pixels; i++)
++  {
++    if(!isfinite(mask[i]) || mask[i] <= 0.f)
++    {
++      dt_free_align(mask);
++      return FALSE;
++    }
++  }
++
++  int histogram[UI_SAMPLES] DT_ALIGNED_ARRAY;
++  int peak;
++  float low, high;
++  compute_log_histogram_and_stats(mask, histogram, pixels, &peak, &low, &high);
++  dt_free_align(mask);
++
++  if(high < low || (contrast && high == low)) return FALSE;
++  const float correction = contrast ? _auto_contrast_boost(p, low, high) : _auto_exposure_boost(p, low, high);
++  if(!isfinite(correction)) return FALSE;
++  *value = CLAMPF(correction, -16.f, 16.f);
++  return TRUE;
++}
++
++static void auto_adjust_exposure_boost(GtkWidget *quad, dt_iop_module_t *self)
++{
++  dt_iop_toneequalizer_params_t *p = self->params;
++  dt_iop_toneequalizer_gui_data_t *g = self->gui_data;
++
++  DT_GUARD_GUI_UPDATE();
++
++  dt_iop_request_focus(self);
++
++  if(!self->enabled)
++  {
++    // activate module and do nothing
++    DT_ENTER_GUI_UPDATE();
++    dt_bauhaus_slider_set(g->exposure_boost, p->exposure_boost);
++    DT_LEAVE_GUI_UPDATE();
++
++    invalidate_luminance_cache(self);
++    dt_dev_add_history_item(darktable.develop, self, TRUE);
++    return;
++  }
++
++  dt_iop_gui_enter_critical_section(self);
++  if(!g->luminance_valid || dt_pipe_processing(self->dev->full.pipe) || !g->histogram_valid)
++  {
++    dt_iop_gui_leave_critical_section(self);
++    dt_control_log(_("wait for the preview to finish recomputing"));
++    return;
++  }
++
++  // The goal is to get the exposure distribution centered on the equalizer view
++  // to spread it over as many nodes as possible for better exposure control.
++  // Controls nodes are between -8 and 0 EV,
++  // so we aim at centering the exposure distribution on -4 EV
++
++  g->histogram_valid = FALSE;
++
++  update_histogram(self);
++  dt_iop_gui_leave_critical_section(self);
++
++  p->exposure_boost = _auto_exposure_boost(p, g->histogram_first_decile, g->histogram_last_decile);
+
+   // Update the GUI stuff
+   DT_ENTER_GUI_UPDATE();
+@@ -2570,37 +2690,7 @@
+   update_histogram(self);
+   dt_iop_gui_leave_critical_section(self);
+
+-  // calculate contrast correction
+-  const float fd_new = exp2f(g->histogram_first_decile);
+-  const float ld_new = exp2f(g->histogram_last_decile);
+-  const float e = exp2f(p->exposure_boost);
+-  float c = exp2f(p->contrast_boost);
+-  // revert current transformation
+-  const float fd_old = ((fd_new - CONTRAST_FULCRUM) / c + CONTRAST_FULCRUM) / e;
+-  const float ld_old = ((ld_new - CONTRAST_FULCRUM) / c + CONTRAST_FULCRUM) / e;
+-
+-  // calculate correction
+-  const float s1 = CONTRAST_FULCRUM - exp2f(-7.0);
+-  const float s2 = exp2f(-1.0) - CONTRAST_FULCRUM;
+-  const float mix = fd_old * s2 +  ld_old * s1;
+-
+-  c = log2f(mix / (CONTRAST_FULCRUM * (ld_old - fd_old)) / c);
+-
+-  // when adding contrast, blur filters modify the histogram in a way
+-  // difficult to predict here we implement a heuristic correction
+-  // based on a set of images and regression analysis
+-  if(p->details == DT_TONEEQ_EIGF && c > 0.0f)
+-  {
+-    const float correction = -0.0276f + 0.01823 * p->feathering + (0.7566f - 1.0f) * c;
+-    if(p->feathering < 5.0f)
+-      c += correction;
+-    else if(p->feathering < 10.0f)
+-      c += correction * (2.0f - p->feathering / 5.0f);
+-  }
+-  else if(p->details == DT_TONEEQ_GUIDED && c > 0.0f)
+-      c = 0.0235f + 1.1225f * c;
+-
+-  p->contrast_boost += c;
++  p->contrast_boost = _auto_contrast_boost(p, g->histogram_first_decile, g->histogram_last_decile);
+
+   // Update the GUI stuff
+   DT_ENTER_GUI_UPDATE();
+diff --git a/src/iop/agx.c b/src/iop/agx.c
+--- a/src/iop/agx.c
++++ b/src/iop/agx.c
+@@ -19,6 +19,7 @@
+ #include "bauhaus/bauhaus.h"
+ #include "common/colorspaces_inline_conversions.h"
+ #include "common/custom_primaries.h"
++#include "referent.h"
+ #include "common/image.h"
+ #include "common/iop_profile.h"
+ #include "common/math.h"
+@@ -92,6 +93,8 @@
+   DT_AGX_DISPLAY_P3 = 3,     // $DESCRIPTION: "Display P3"
+   DT_AGX_ADOBE_RGB = 4,      // $DESCRIPTION: "Adobe RGB (compatible)"
+   DT_AGX_SRGB = 5,           // $DESCRIPTION: "sRGB"
++  DT_AGX_REFERENT = 6,       // $DESCRIPTION: "Rec2020 · Referent Hue"
++  DT_AGX_NORMALIZED = 7,     // $DESCRIPTION: "Rec2020 · Referent Normalized"
+ } dt_iop_agx_base_primaries_t;
+ 
+ // Params exposed on the UI
+@@ -349,6 +352,8 @@
+       return DT_COLORSPACE_DISPLAY_P3;
+     case DT_AGX_ADOBE_RGB:
+       return DT_COLORSPACE_ADOBERGB;
++    case DT_AGX_NORMALIZED:
++    case DT_AGX_REFERENT:
+     case DT_AGX_REC2020: // Fall through
+     default:
+       return DT_COLORSPACE_LIN_REC2020; // Default/fallback
+@@ -483,6 +488,8 @@
+     case DT_AGX_WORK_PROFILE:
+       return pipe_work_profile;
+ 
++    case DT_AGX_NORMALIZED:
++    case DT_AGX_REFERENT:
+     case DT_AGX_REC2020:
+     case DT_AGX_DISPLAY_P3:
+     case DT_AGX_ADOBE_RGB:
+@@ -1315,31 +1322,71 @@
+   }
+ }
+ 
+-// move only the pivot's relative (input) exposure, and recalculate its output based on mid-gray
++// Immage's SDR preview graph and metadata-based level calculation.
++#pragma GCC visibility push(default)
++void immage_agx_curve(const dt_iop_module_t *self, float *samples, const int count, float *info)
++{
++  const tone_mapping_params_t curve = _calculate_tone_mapping_params(self->params);
++  for(int i = 0; i < count; i++)
++    samples[i] = _rendered_curve((float)i / (count - 1), &curve);
++  info[0] = curve.toe_transition_x;
++  info[1] = _rendered_curve(curve.toe_transition_x, &curve);
++  info[2] = curve.pivot_x;
++  info[3] = _rendered_curve(curve.pivot_x, &curve);
++  info[4] = curve.shoulder_transition_x;
++  info[5] = _rendered_curve(curve.shoulder_transition_x, &curve);
++  info[6] = curve.curve_gamma;
++  info[7] = curve.need_convex_toe;
++  info[8] = curve.need_concave_shoulder;
++}
++
++void immage_agx_read_exposure(const dt_iop_module_t *self, const float exposure, float *values)
++{
++  dt_iop_agx_params_t p = *(const dt_iop_agx_params_t *)self->params;
++  const float pivot_ev = p.range_black_relative_ev + p.curve_pivot_x
++    * (p.range_white_relative_ev - p.range_black_relative_ev);
++  p.range_black_relative_ev = CLAMPF((-8.f + 0.5f * exposure) * (1.f + p.dynamic_range_scaling), -20.f, -0.1f);
++  p.range_white_relative_ev = CLAMPF((4.f + 0.8 * exposure) * (1.f + p.dynamic_range_scaling), 0.1f, 20.f);
++  p.curve_pivot_x = CLIP((pivot_ev - p.range_black_relative_ev) / (p.range_white_relative_ev - p.range_black_relative_ev));
++  p.curve_gamma = _calculate_auto_gamma(&p, CLAMPF(p.curve_pivot_x, _epsilon, 1.f - _epsilon));
++  values[0] = p.range_black_relative_ev;
++  values[1] = p.range_white_relative_ev;
++  values[2] = p.curve_pivot_x;
++  values[3] = p.curve_gamma;
++}
++#pragma GCC visibility pop
++
++// The SDR pivot picked by both darktable and Immage.
++#pragma GCC visibility push(default)
++gboolean immage_agx_pick_pivot(const dt_iop_module_t *self, dt_aligned_pixel_t color,
++                               const dt_iop_order_iccprofile_info_t *profile,
++                               float *x, float *y)
++{
++  const dt_iop_agx_params_t *p = self->params;
++  const float range = p->range_white_relative_ev - p->range_black_relative_ev;
++  if(!profile || !(range > 0.f)) return FALSE;
++  const float luminance = _luminance_from_profile(color, profile);
++  const float ev = CLAMPF(log2f(fmaxf(_epsilon, luminance) / 0.18f),
++                         p->range_black_relative_ev, p->range_white_relative_ev);
++  *x = (ev - p->range_black_relative_ev) / range;
++  if(y)
++  {
++    const tone_mapping_params_t curve = _calculate_tone_mapping_params(p);
++    *y = powf(_apply_curve(*x, &curve), p->curve_gamma);
++  }
++  return isfinite(*x) && (!y || isfinite(*y));
++}
++#pragma GCC visibility pop
++
++// Move the pivot and preserve the previous curve's output at the picked exposure.
+ static void _apply_auto_pivot_xy(dt_iop_module_t *self, const dt_iop_order_iccprofile_info_t *profile)
+ {
+   dt_iop_agx_params_t *p = self->params;
+   const dt_iop_agx_gui_data_t *g = self->gui_data;
+-
+-  // Calculate norm and EV of the picked color
+-  const float picked_input_luminance = _luminance_from_profile(self->picked_color, profile);
+-  const float picked_ev = CLAMPF(log2f(fmaxf(_epsilon, picked_input_luminance) / 0.18f),
+-                                  p->range_black_relative_ev,
+-                                  p->range_white_relative_ev);
+-  const float range = p->range_white_relative_ev - p->range_black_relative_ev;
+-  const float picked_pivot_x = (picked_ev - p->range_black_relative_ev) / range;
+-
+-  // the SDR curve, also with HDR output: pivot target output is an SDR
+-  // value, and the pick must not depend on the display it was made on
+-  const tone_mapping_params_t tone_mapping_params =
+-     _calculate_tone_mapping_params(p);
+-
+-  // see where the target_pivot is currently mapped
+-  const float target_y = _apply_curve(picked_pivot_x, &tone_mapping_params);
+-  // try to avoid changing the brightness of the pivot
+-  const float target_y_linearised = powf(target_y, p->curve_gamma);
+-  p->curve_pivot_y_linear_output = target_y_linearised;
+-  p->curve_pivot_x = picked_pivot_x;
++  float x, y;
++  if(!immage_agx_pick_pivot(self, self->picked_color, profile, &x, &y)) return;
++  p->curve_pivot_x = x;
++  p->curve_pivot_y_linear_output = y;
+ 
+   DT_ENTER_GUI_UPDATE();
+   dt_bauhaus_slider_set(g->basic_curve_controls.curve_pivot_x,
+@@ -1355,13 +1402,9 @@
+   dt_iop_agx_params_t *p = self->params;
+   const dt_iop_agx_gui_data_t *g = self->gui_data;
+ 
+-  const float picked_input_luminance = _luminance_from_profile(self->picked_color, profile);
+-  const float picked_ev = CLAMPF(log2f(fmaxf(_epsilon, picked_input_luminance) / 0.18f),
+-                                  p->range_black_relative_ev,
+-                                  p->range_white_relative_ev);
+-  const float range = p->range_white_relative_ev - p->range_black_relative_ev;
+-
+-  p->curve_pivot_x = (picked_ev - p->range_black_relative_ev) / range;
++  float x;
++  if(!immage_agx_pick_pivot(self, self->picked_color, profile, &x, NULL)) return;
++  p->curve_pivot_x = x;
+ 
+   // Update the slider visually
+   DT_ENTER_GUI_UPDATE();
+@@ -1521,6 +1564,14 @@
+   rendering_profile.nonlinearlut = FALSE; // no LUT for this linear transform
+ 
+   const gboolean base_working_same_profile = pipe_work_profile == base_profile;
++  const gboolean normalized = d->params.base_primaries == DT_AGX_NORMALIZED;
++  const gboolean referent = normalized || d->params.base_primaries == DT_AGX_REFERENT;
++  dt_colormatrix_t to_709, from_709;
++  if(referent)
++  {
++    dt_colormatrix_mul(to_709, pipe_work_profile->matrix_in_transposed, xyz_to_srgb_transposed);
++    dt_colormatrix_mul(from_709, sRGB_to_xyz_transposed, pipe_work_profile->matrix_out_transposed);
++  }
+   const tone_mapping_params_t tone_mapping_params = d->params.target_white_from_output
+     ? _pipe_tone_mapping_params(&d->params, piece->pipe->output_headroom)
+     : d->tone_mapping_params;
+@@ -1561,6 +1612,15 @@
+     // Convert from internal rendering space back to pipe working space
+     dt_apply_transposed_color_matrix(rendering_rgb, rendering_to_pipe_transposed, pix_out);
+ 
++    if(referent)
++    {
++      dt_aligned_pixel_t scene = { 0.f }, mapped = { 0.f };
++      dt_apply_transposed_color_matrix(sanitised_in, to_709, scene);
++      dt_apply_transposed_color_matrix(pix_out, to_709, mapped);
++      if(referent_apply(scene, mapped, fmaxf(1.f, tone_mapping_params.hdr.headroom), normalized))
++        dt_apply_transposed_color_matrix(mapped, from_709, pix_out);
++    }
++
+     // Copy over the alpha channel
+     pix_out[3] = sanitised_in[3];
+   }
+@@ -2931,6 +2991,9 @@
+   processing_params->tone_mapping_params = _calculate_tone_mapping_params(p);
+   processing_params->primaries_params = _get_primaries_params(p);
+   processing_params->params = *p;
++  // The standard OpenCL kernel has no Referent lookup.
++  if(p->base_primaries == DT_AGX_REFERENT || p->base_primaries == DT_AGX_NORMALIZED)
++    piece->process_cl_ready = FALSE;
+ }
+ 
+ void reload_defaults(dt_iop_module_t *self)
+diff --git a/src/iop/exposure.c b/src/iop/exposure.c
+index 4c8975c63d..18bf5269d3 100644
+--- a/src/iop/exposure.c
++++ b/src/iop/exposure.c
+@@ -862,6 +862,59 @@ static float _exposure_proxy_get_effective_exposure(dt_iop_module_t *self)
+   return _total_adjustment_ev(self, p);
+ }
+
++// The headless editor has no darkroom exposure proxy. Use the same accessor.
++#pragma GCC visibility push(default)
++float immage_effective_exposure(dt_iop_module_t *self)
++{
++  return _exposure_proxy_get_effective_exposure(self);
++}
++float immage_exposure_highlight_bias(dt_iop_module_t *self)
++{
++  return _get_highlight_bias(self);
++}
++
++float immage_exposure_computed(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece)
++{
++  dt_iop_exposure_data_t *d = piece->data;
++  if(!d->deflicker) return NAN;
++  if(!d->deflicker_histogram)
++    _deflicker_prepare_histogram(self, &d->deflicker_histogram, &d->deflicker_histogram_stats);
++  float exposure = d->params.exposure;
++  _compute_deflicker_correction(&d->params, piece->pipe, d->deflicker_histogram,
++                                &d->deflicker_histogram_stats, &exposure);
++  return exposure;
++}
++
++gboolean immage_exposure_pick(dt_iop_module_t *self, const float *rgb,
++                              const dt_iop_order_iccprofile_info_t *profile,
++                              float target, float values[4])
++{
++  const dt_iop_exposure_params_t *p = self->params;
++  if(!profile || p->mode != EXPOSURE_MODE_MANUAL) return FALSE;
++  dt_aligned_pixel_t xyz, lab;
++  dot_product(rgb, profile->matrix_in, xyz);
++  dt_XYZ_to_Lab(xyz, lab);
++  values[0] = lab[0];
++  lab[1] = lab[2] = lab[3] = 0.f;
++  dt_Lab_to_XYZ(lab, xyz);
++  const float gain = exp2f(_total_adjustment_ev(self, p));
++  dt_aligned_pixel_t out = { xyz[0] * gain, xyz[1] * gain, xyz[2] * gain, 0.f };
++  dt_XYZ_to_Lab(out, lab);
++  values[1] = lab[0];
++  lab[0] = target;
++  lab[1] = lab[2] = lab[3] = 0.f;
++  dt_Lab_to_XYZ(lab, out);
++  values[2] = values[3] = NAN;
++  if(xyz[1] > 1e-5f && out[1] > 1e-5f)
++  {
++    const float white = xyz[1] / out[1];
++    values[2] = _required_exposure_slider_ev(self, p, white2exposure(white));
++    values[3] = p->exposure != values[2] && p->black >= white ? white - 0.01f : p->black;
++  }
++  return TRUE;
++}
++#pragma GCC visibility pop
++
+ static void _exposure_proxy_handle_event(int n_press,
+                                          gdouble delta,
+                                          GdkModifierType state,
+diff --git a/src/iop/retouch.c b/src/iop/retouch.c
+index 0dc96d9aa9..d17beb10d5 100644
+--- a/src/iop/retouch.c
++++ b/src/iop/retouch.c
+@@ -172,7 +172,11 @@ typedef struct dt_iop_retouch_gui_data_t
+   GtkWidget *sl_mask_opacity; // draw mask opacity
+ } dt_iop_retouch_gui_data_t;
+
+-typedef struct dt_iop_retouch_params_t dt_iop_retouch_data_t;
++typedef struct dt_iop_retouch_data_t
++{
++  dt_iop_retouch_params_t params;
++  int headless_display_scale;
++} dt_iop_retouch_data_t;
+
+ typedef struct dt_iop_retouch_global_data_t
+ {
+@@ -2278,7 +2282,7 @@ void init_pipe(dt_iop_module_t *self,
+                dt_dev_pixelpipe_t *pipe,
+                dt_dev_pixelpipe_iop_t *piece)
+ {
+-  piece->data = malloc(sizeof(dt_iop_retouch_data_t));
++  piece->data = calloc(1, sizeof(dt_iop_retouch_data_t));
+ }
+
+ void cleanup_pipe(dt_iop_module_t *self,
+@@ -3692,6 +3696,16 @@ cleanup:
+   dt_free_align(img_dest);
+ }
+
++// The headless engine uses a follower piece for a single CPU display
++// request. Its live module parameters and history remain untouched.
++#pragma GCC visibility push(default)
++void immage_retouch_display_scale(dt_dev_pixelpipe_iop_t *piece, const int scale)
++{
++  dt_iop_retouch_data_t *data = piece->data;
++  data->headless_display_scale = scale;
++}
++#pragma GCC visibility pop
++
+ static void rt_process_forms(float *layer, dwt_params_t *const wt_p, const int scale1)
+ {
+   int scale = scale1;
+@@ -3914,6 +3928,9 @@ void process(dt_iop_module_t *self,
+   retouch_user_data_t usr_data = { 0 };
+   dwt_params_t *dwt_p = NULL;
+
++  const dt_iop_retouch_data_t *data = piece->data;
++  const gboolean headless_preview = !g && data->headless_display_scale > 0;
++  const int display_scale = headless_preview ? data->headless_display_scale : p->curr_scale;
+   const gboolean display_wavelet_scale = g && dt_iop_has_focus(self) ? g->display_wavelet_scale : FALSE;
+
+   // we will do all the clone, heal, etc on the input image,
+@@ -3935,28 +3952,26 @@ void process(dt_iop_module_t *self,
+                             && g->suppress_mask
+                             && dt_iop_has_focus(self)
+                             && (piece->pipe == self->dev->full.pipe));
+-  usr_data.display_scale = p->curr_scale;
++  usr_data.display_scale = display_scale;
+
+   // init the decompose routine
+   dwt_p = dt_dwt_init(in_retouch, roi_rt->width, roi_rt->height, 4, p->num_scales,
+-                      (!display_wavelet_scale
+-                       || !dt_pipe_is_full(piece->pipe))
+-                      ? 0
+-                      : p->curr_scale,
++                      headless_preview || (display_wavelet_scale && dt_pipe_is_full(piece->pipe))
++                      ? display_scale : 0,
+                       p->merge_from_scale, &usr_data,
+                       roi_in->scale / piece->iscale);
+   if(dwt_p == NULL) goto cleanup;
+
+   // check if this module should expose mask.
+-  if(dt_pipe_is_full(piece->pipe) && g
++  if(headless_preview || (dt_pipe_is_full(piece->pipe) && g
+      && (g->mask_display || display_wavelet_scale)
+-     && dt_iop_has_focus(self) && (piece->pipe == self->dev->full.pipe))
++     && dt_iop_has_focus(self) && (piece->pipe == self->dev->full.pipe)))
+   {
+     for(size_t j = 0; j < (size_t)roi_rt->width * roi_rt->height * 4; j += 4)
+       in_retouch[j + 3] = 0.f;
+
+     piece->pipe->mask_display =
+-      g->mask_display ? DT_DEV_PIXELPIPE_DISPLAY_MASK : DT_DEV_PIXELPIPE_DISPLAY_PASSTHRU;
++      g && g->mask_display ? DT_DEV_PIXELPIPE_DISPLAY_MASK : DT_DEV_PIXELPIPE_DISPLAY_PASSTHRU;
+     piece->pipe->bypass_blendif = TRUE;
+     usr_data.mask_display = TRUE;
+   }
+diff --git a/src/iop/colorequal.c b/src/iop/colorequal.c
+index e3da82e938..31a40bdde2 100644
+--- a/src/iop/colorequal.c
++++ b/src/iop/colorequal.c
+@@ -175,8 +175,20 @@ typedef struct dt_iop_colorequal_data_t
+   float threshold;
+   float max_brightness;
+   float contrast;
++  int immage_mask_mode;
+ } dt_iop_colorequal_data_t;
+ 
++// Set only on Immage's CPU diagnostic follower.
++#pragma GCC visibility push(default)
++void immage_colorequal_display_mask(dt_dev_pixelpipe_iop_t *piece, int mode);
++#pragma GCC visibility pop
++
++void immage_colorequal_display_mask(dt_dev_pixelpipe_iop_t *piece, int mode)
++{
++  dt_iop_colorequal_data_t *d = piece->data;
++  d->immage_mask_mode = mode;
++}
++
+ typedef struct dt_iop_colorequal_global_data_t
+ {
+   int ce_init_covariance;
+@@ -1028,7 +1040,7 @@ void process(dt_iop_module_t *self,
+   const dt_iop_colorequal_gui_data_t *g = self->gui_data;
+   const gboolean fullpipe = dt_pipe_is_full(piece->pipe);
+ 
+-  int mask_mode = 0;
++  int mask_mode = d->immage_mask_mode;
+   if(self->dev->gui_attached && g && fullpipe)
+   {
+     dt_iop_gui_enter_critical_section(self);
+diff --git a/src/iop/colorbalancergb.c b/src/iop/colorbalancergb.c
+index d193f62018..0cb672a252 100644
+--- a/src/iop/colorbalancergb.c
++++ b/src/iop/colorbalancergb.c
+@@ -154,10 +154,34 @@ typedef struct dt_iop_colorbalancergb_data_t
+   dt_aligned_pixel_t checker_color_1, checker_color_2;
+   dt_iop_colorbalancrgb_saturation_t saturation_formula;
+   size_t checker_size;
++  int immage_mask_mode;
++  size_t immage_checker_size;
++  dt_aligned_pixel_t immage_checker_1, immage_checker_2;
+   gboolean lut_inited;
+   struct dt_iop_order_iccprofile_info_t *work_profile;
+ } dt_iop_colorbalancergb_data_t;
+ 
++// Set only on Immage's CPU diagnostic follower.
++#pragma GCC visibility push(default)
++void immage_colorbalancergb_display_mask(dt_dev_pixelpipe_iop_t *piece, int mode, int size,
++                                         const float *checker_1, const float *checker_2);
++#pragma GCC visibility pop
++
++void immage_colorbalancergb_display_mask(dt_dev_pixelpipe_iop_t *piece, int mode, int size,
++                                         const float *checker_1, const float *checker_2)
++{
++  dt_iop_colorbalancergb_data_t *d = piece->data;
++  d->immage_mask_mode = mode;
++  if(!mode) return;
++  d->immage_checker_size = size;
++  for(int c = 0; c < 3; c++)
++  {
++    d->immage_checker_1[c] = checker_1[c];
++    d->immage_checker_2[c] = checker_2[c];
++  }
++  d->immage_checker_1[3] = d->immage_checker_2[3] = 1.f;
++}
++
+ typedef struct dt_iop_colorbalance_global_data_t
+ {
+   int kernel_colorbalance_rgb;
+@@ -643,7 +667,12 @@ void process(dt_iop_module_t *self,
+ 
+   gboolean mask_display = FALSE;
+   dt_iop_colorbalancergb_mask_data_t mask_type = MASK_NONE;
+-  if(self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe))
++  if(d->immage_mask_mode)
++  {
++    mask_display = TRUE;
++    mask_type = d->immage_mask_mode - 1;
++  }
++  else if(self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe))
+   {
+     dt_iop_gui_enter_critical_section(self);
+     mask_display = g->mask_display;
+@@ -652,7 +681,10 @@ void process(dt_iop_module_t *self,
+   }
+ 
+   // pixel size of the checker background
+-  const size_t checker_1 = mask_display ? DT_PIXEL_APPLY_DPI(d->checker_size) : 0;
++  const size_t checker_1 = d->immage_mask_mode ? d->immage_checker_size
++    : mask_display ? DT_PIXEL_APPLY_DPI(d->checker_size) : 0;
++  const float *const checker_color_1 = d->immage_mask_mode ? d->immage_checker_1 : d->checker_color_1;
++  const float *const checker_color_2 = d->immage_mask_mode ? d->immage_checker_2 : d->checker_color_2;
+   const size_t checker_2 = 2 * checker_1;
+ 
+   const float L_white = Y_to_dt_UCS_L_star(d->white_fulcrum);
+@@ -920,16 +952,16 @@ void process(dt_iop_module_t *self,
+       if(i % checker_1 < i % checker_2)
+       {
+         if(j % checker_1 < j % checker_2)
+-          copy_pixel(color, d->checker_color_2);
++          copy_pixel(color, checker_color_2);
+         else
+-          copy_pixel(color, d->checker_color_1);
++          copy_pixel(color, checker_color_1);
+       }
+       else
+       {
+         if(j % checker_1 < j % checker_2)
+-          copy_pixel(color, d->checker_color_1);
++          copy_pixel(color, checker_color_1);
+         else
+-          copy_pixel(color, d->checker_color_2);
++          copy_pixel(color, checker_color_2);
+       }
+
+       float opacity = opacities[mask_type];
+diff --git a/src/iop/filmicrgb.c b/src/iop/filmicrgb.c
+index d202766821..fe709a1cd7 100644
+--- a/src/iop/filmicrgb.c
++++ b/src/iop/filmicrgb.c
+@@ -305,6 +305,7 @@ typedef struct dt_iop_filmicrgb_data_t
+   int high_quality_reconstruction;
+   struct dt_iop_filmic_rgb_spline_t spline DT_ALIGNED_ARRAY;
+   dt_noise_distribution_t noise_distribution;
++  gboolean immage_show_mask;
+   gboolean enable_highlight_reconstruction;
+ } dt_iop_filmicrgb_data_t;
+ 
+@@ -2118,9 +2119,16 @@ void process(dt_iop_module_t *self,
+   const float scale = fmaxf(piece->iscale / roi_in->scale, 1.f);
+ 
+   // build a mask of clipped pixels
+-  const gboolean recover_highlights = data->enable_highlight_reconstruction
++  const gboolean recover_highlights = (data->enable_highlight_reconstruction || data->immage_show_mask)
+     && mask_clipped_pixels(in, mask, data->normalize, data->reconstruct_feather, roi_out->width, roi_out->height);
+ 
++  if(data->immage_show_mask && mask)
++  {
++    display_mask(mask, out, roi_out->width, roi_out->height);
++    dt_free_align(mask);
++    return;
++  }
++
+   // display mask and exit
+   if(self->dev->gui_attached && dt_pipe_is_full(piece->pipe) && mask)
+   {
+@@ -3056,6 +3064,99 @@ inline static gboolean dt_iop_filmic_rgb_compute_spline(const dt_iop_filmicrgb_p
+   return clamping;
+ }
+ 
++// Headless diagnostics use the same calculations as the darkroom.
++#pragma GCC visibility push(default)
++void immage_filmic_display_mask(dt_dev_pixelpipe_iop_t *piece, gboolean show)
++{
++  dt_iop_filmicrgb_data_t *data = piece->data;
++  data->immage_show_mask = show;
++}
++
++void immage_filmic_curve(const dt_iop_module_t *self, float *samples, float *mapping,
++                        float *saturation, float *ranges, int count, float *info)
++{
++  const dt_iop_filmicrgb_params_t *p = self->params;
++  dt_iop_filmic_rgb_spline_t spline;
++  dt_iop_filmic_rgb_compute_spline(p, &spline);
++  const float grey = p->grey_point_source / 100.f;
++  const float dr = p->white_point_source - p->black_point_source;
++  const float sigma_toe = powf(spline.latitude_min / 3.f, 2.f);
++  const float sigma_shoulder = powf((1.f - spline.latitude_max) / 3.f, 2.f);
++  const float sat = 2.f * p->saturation / 100.f + 1.f;
++  for(int k = 0; k < count; k++)
++  {
++    const float x = (float)k / (count - 1);
++    samples[k] = CLAMPF(filmic_spline(x, spline.M1, spline.M2, spline.M3,
++                                     spline.M4, spline.M5, spline.latitude_min,
++                                     spline.latitude_max, spline.type), 0.f, 1.f);
++    const float lin = powf(x, 2.4f);
++    const float value = log_tonemapping_v2_1ch(lin, grey, p->black_point_source, dr);
++    mapping[k] = powf(CLAMPF(filmic_spline(value, spline.M1, spline.M2, spline.M3,
++                                          spline.M4, spline.M5, spline.latitude_min,
++                                          spline.latitude_max, spline.type), 0.f, 1.f), p->output_power);
++    saturation[k] = p->version == DT_FILMIC_COLORSCIENCE_V1
++      ? filmic_desaturate_v1(x, sigma_toe, sigma_shoulder, sat)
++      : filmic_desaturate_v2(x, sigma_toe, sigma_shoulder, sat);
++  }
++  // Range mapping draws one connector for every integer scene EV.
++  for(int ev = -16; ev <= 16; ev++)
++  {
++    const float value = CLAMPF((ev - p->black_point_source) / dr, 0.f, 1.f);
++    const float y = filmic_spline(value, spline.M1, spline.M2, spline.M3, spline.M4,
++                                 spline.M5, spline.latitude_min, spline.latitude_max, spline.type);
++    ranges[ev + 16] = log2f(powf(fmaxf(y, NORM_MIN), p->output_power) / (p->grey_point_target / 100.f));
++  }
++  for(int k = 0; k < 3; k++)
++  {
++    info[2*k] = spline.x[k+1];
++    info[2*k+1] = spline.y[k+1];
++  }
++  info[6] = p->output_power;
++  info[7] = spline.y[0];
++  info[8] = spline.y[4];
++  info[9] = p->version == DT_FILMIC_COLORSCIENCE_V1 || p->version == DT_FILMIC_COLORSCIENCE_V2
++            || p->version == DT_FILMIC_COLORSCIENCE_V3;
++  info[10] = NORM_MIN;
++}
++
++void immage_filmic_pick(const dt_iop_module_t *self, const float *mean,
++                        const float *minimum, const float *maximum,
++                        const dt_iop_order_iccprofile_info_t *profile,
++                        int mode, float *values)
++{
++  dt_iop_filmicrgb_params_t p = *(dt_iop_filmicrgb_params_t *)self->params;
++  if(mode == 1 || (mode == 0 && p.custom_grey))
++  {
++    const float prev = p.grey_point_source;
++    p.grey_point_source = CLAMP(50.f * get_pixel_norm(mean, p.preserve_color, profile), 0.001f, 100.f);
++    if(mode == 1)
++    {
++      const float change = log2f(prev / p.grey_point_source);
++      p.black_point_source -= change;
++      p.white_point_source += change;
++    }
++  }
++  if(mode == 0 || mode == 2)
++  {
++    const float black = get_pixel_norm(minimum, DT_FILMIC_METHOD_MAX_RGB, profile);
++    p.black_point_source = fmaxf(-16.f, CLAMP(log2f(black / (p.grey_point_source / 100.f)), -16.f, -1.f)
++                                 * (1.f + p.security_factor / 100.f));
++  }
++  if(mode == 0 || mode == 3)
++  {
++    const float white = get_pixel_norm(maximum, DT_FILMIC_METHOD_MAX_RGB, profile);
++    p.white_point_source = CLAMP(log2f(white / (p.grey_point_source / 100.f)), 1.f, 16.f)
++                           * (1.f + p.security_factor / 100.f);
++  }
++  _compute_output_power(self, &p);
++  values[0] = p.grey_point_source;
++  values[1] = p.black_point_source;
++  values[2] = p.white_point_source;
++  values[3] = p.output_power;
++}
++
++#pragma GCC visibility pop
++
+ void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_t *pipe,
+                    dt_dev_pixelpipe_iop_t *piece)
+ {
+diff --git a/src/iop/colorzones.c b/src/iop/colorzones.c
+index f13722ad47..7b8192f036 100644
+--- a/src/iop/colorzones.c
++++ b/src/iop/colorzones.c
+@@ -130,8 +130,20 @@ typedef struct dt_iop_colorzones_data_t
+   dt_iop_colorzones_channel_t channel;
+   float lut[3][DT_IOP_COLORZONES_LUT_RES];
+   int mode;
++  int immage_display_channel;
+ } dt_iop_colorzones_data_t;
+ 
++// Set only on Immage's CPU diagnostic follower (-1 disables).
++#pragma GCC visibility push(default)
++void immage_colorzones_display_mask(dt_dev_pixelpipe_iop_t *piece, int channel);
++#pragma GCC visibility pop
++
++void immage_colorzones_display_mask(dt_dev_pixelpipe_iop_t *piece, int channel)
++{
++  dt_iop_colorzones_data_t *d = piece->data;
++  d->immage_display_channel = channel;
++}
++
+ typedef struct dt_iop_colorzones_global_data_t
+ {
+   int kernel_colorzones;
+@@ -445,9 +457,15 @@ void process_display(dt_iop_module_t *self,
+   const int ch = piece->colors;
+   const float normalize_C = 1.f / (128.0f * M_SQRT2_F);
+ 
+-  dt_iop_gui_enter_critical_section(self);
+-  const dt_iop_colorzones_channel_t display_channel = g->channel;
+-  dt_iop_gui_leave_critical_section(self);
++  dt_iop_colorzones_channel_t display_channel = DT_IOP_COLORZONES_L;
++  if(d->immage_display_channel >= 0)
++    display_channel = (dt_iop_colorzones_channel_t)d->immage_display_channel;
++  else if(g)
++  {
++    dt_iop_gui_enter_critical_section(self);
++    display_channel = g->channel;
++    dt_iop_gui_leave_critical_section(self);
++  }
+ 
+   dt_iop_image_copy_by_size(ovoid, ivoid, roi_out->width, roi_out->height, ch);
+ 
+@@ -589,8 +607,8 @@ void process(dt_iop_module_t *self,
+   dt_iop_colorzones_data_t *d = piece->data;
+   dt_iop_colorzones_gui_data_t *g = self->gui_data;
+ 
+-  gboolean show_display = FALSE;
+-  if(self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe) && dt_iop_has_focus(self))
++  gboolean show_display = d->immage_display_channel >= 0;
++  if(!show_display && self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe) && dt_iop_has_focus(self))
+   {
+     dt_iop_gui_enter_critical_section(self);
+     show_display = g->display_mask;
+@@ -2956,6 +2974,7 @@ void init_pipe(dt_iop_module_t *self,
+   }
+   d->channel = (dt_iop_colorzones_channel_t)default_params->channel;
+   d->mode = default_params->mode;
++  d->immage_display_channel = -1;
+ }
+ 
+ void cleanup_pipe(dt_iop_module_t *self,
+diff --git a/src/iop/satcurvergb.c b/src/iop/satcurvergb.c
+index a932d590ba..5dc8b24cc4 100644
+--- a/src/iop/satcurvergb.c
++++ b/src/iop/satcurvergb.c
+@@ -115,6 +115,7 @@ typedef struct dt_iop_satcurve_data_t
+   float gf_protect_from;
+   float gf_protect_to;
+   float noise_protection;
++  gboolean immage_display_mask;
+ } dt_iop_satcurve_data_t;
+ 
+ typedef struct dt_iop_satcurve_gui_channel_t
+@@ -795,8 +796,8 @@ void process(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece,
+     _update_sat_histogram(self, d, inputmatrix_trans, in, npixels);
+ 
+   // Display a grayscale preview of the normalized saturation mask.
+-  gboolean mask_display = FALSE;
+-  if(self->dev->gui_attached && dt_pipe_is_full(piece->pipe) && g)
++  gboolean mask_display = d->immage_display_mask;
++  if(!mask_display && self->dev->gui_attached && dt_pipe_is_full(piece->pipe) && g)
+   {
+     dt_iop_gui_enter_critical_section(self);
+     mask_display = g->mask_display;
+@@ -1379,6 +1380,113 @@ static void build_gamut_lut(dt_iop_satcurve_data_t *d,
+   }
+ }
+ 
++// Set only on Immage's CPU diagnostic follower / saturation picker.
++#pragma GCC visibility push(default)
++void immage_satcurvergb_display_mask(dt_dev_pixelpipe_iop_t *piece, gboolean display);
++gboolean immage_satcurvergb_pick(const dt_iop_module_t *self,
++                                 const dt_dev_pixelpipe_iop_t *piece,
++                                 const dt_iop_order_iccprofile_info_t *work_profile,
++                                 const float mean_rgb[4],
++                                 const float min_rgb[4],
++                                 const float max_rgb[4],
++                                 float out_s[3]);
++gboolean immage_satcurvergb_histogram(const dt_iop_module_t *self,
++                                      const dt_dev_pixelpipe_iop_t *piece,
++                                      const dt_iop_order_iccprofile_info_t *work_profile,
++                                      const float *const restrict in,
++                                      const dt_iop_roi_t *roi,
++                                      int *bins,
++                                      size_t nbins);
++#pragma GCC visibility pop
++
++void immage_satcurvergb_display_mask(dt_dev_pixelpipe_iop_t *piece, gboolean display)
++{
++  dt_iop_satcurve_data_t *d = piece->data;
++  d->immage_display_mask = display;
++}
++
++gboolean immage_satcurvergb_pick(const dt_iop_module_t *self,
++                                 const dt_dev_pixelpipe_iop_t *piece,
++                                 const dt_iop_order_iccprofile_info_t *work_profile,
++                                 const float mean_rgb[4],
++                                 const float min_rgb[4],
++                                 const float max_rgb[4],
++                                 float out_s[3])
++{
++  if(!self || !work_profile) return FALSE;
++  const dt_iop_satcurve_formula_t formula = ((const dt_iop_satcurve_params_t *)self->params)->formula;
++  dt_colormatrix_t inputmatrix = {{0.0f}};
++  dt_colormatrix_t inputmatrix_trans;
++  dt_colormatrix_mul(inputmatrix, XYZ_D50_to_D65_CAT16, work_profile->matrix_in);
++  dt_colormatrix_transpose(inputmatrix_trans, inputmatrix);
++
++  float temp_lut[LUT_ELEM];
++  const float *gamut_lut = NULL;
++  if(piece && piece->data)
++  {
++    const dt_iop_satcurve_data_t *d = piece->data;
++    if(d->lut_inited && d->gamut_lut && d->formula == formula && d->work_profile == work_profile)
++      gamut_lut = d->gamut_lut;
++  }
++  if(!gamut_lut)
++  {
++    dt_iop_satcurve_data_t tmp = { .formula = formula, .gamut_lut = temp_lut };
++    build_gamut_lut(&tmp, work_profile);
++    gamut_lut = temp_lut;
++  }
++
++  const float L_white = Y_to_dt_UCS_L_star(1.f);
++  out_s[0] = pixel_s_in_norm(formula, mean_rgb, inputmatrix_trans, gamut_lut, L_white, NULL);
++  out_s[1] = pixel_s_in_norm(formula, min_rgb, inputmatrix_trans, gamut_lut, L_white, NULL);
++  out_s[2] = pixel_s_in_norm(formula, max_rgb, inputmatrix_trans, gamut_lut, L_white, NULL);
++  return TRUE;
++}
++
++gboolean immage_satcurvergb_histogram(const dt_iop_module_t *self,
++                                      const dt_dev_pixelpipe_iop_t *piece,
++                                      const dt_iop_order_iccprofile_info_t *work_profile,
++                                      const float *const restrict in,
++                                      const dt_iop_roi_t *roi,
++                                      int *bins,
++                                      size_t nbins)
++{
++  if(!self || !work_profile || !in || !roi || !bins || nbins < 2 || roi->width <= 0 || roi->height <= 0)
++    return FALSE;
++
++  const dt_iop_satcurve_formula_t formula = ((const dt_iop_satcurve_params_t *)self->params)->formula;
++  dt_colormatrix_t inputmatrix = {{0.0f}};
++  dt_colormatrix_t inputmatrix_trans;
++  dt_colormatrix_mul(inputmatrix, XYZ_D50_to_D65_CAT16, work_profile->matrix_in);
++  dt_colormatrix_transpose(inputmatrix_trans, inputmatrix);
++
++  float temp_lut[LUT_ELEM];
++  const float *gamut_lut = NULL;
++  if(piece && piece->data)
++  {
++    const dt_iop_satcurve_data_t *d = piece->data;
++    if(d->lut_inited && d->gamut_lut && d->formula == formula && d->work_profile == work_profile)
++      gamut_lut = d->gamut_lut;
++  }
++  if(!gamut_lut)
++  {
++    dt_iop_satcurve_data_t tmp = { .formula = formula, .gamut_lut = temp_lut };
++    build_gamut_lut(&tmp, work_profile);
++    gamut_lut = temp_lut;
++  }
++
++  memset(bins, 0, nbins * sizeof(int));
++  const size_t npixels = (size_t)roi->width * (size_t)roi->height;
++  const float L_white = Y_to_dt_UCS_L_star(1.f);
++  const int max_bin = (int)nbins - 1;
++  for(size_t k = 0; k < npixels; k++)
++  {
++    const float s_in_norm = pixel_s_in_norm(formula, in + 4 * k, inputmatrix_trans, gamut_lut, L_white, NULL);
++    const int bin = CLAMP((int)(s_in_norm * max_bin), 0, max_bin);
++    bins[bin]++;
++  }
++  return TRUE;
++}
++
+ // Synchronizes a dt_draw_curve_t (identified by its curve/curve_type/
+ // curve_num_nodes triple) with the given channel params, then recomputes
+ // its sampled values into out_values (length res). If the curve topology
+diff --git a/src/iop/contrastntexture.c b/src/iop/contrastntexture.c
+index 4141e4c284..9cd37ab92f 100644
+--- a/src/iop/contrastntexture.c
++++ b/src/iop/contrastntexture.c
+@@ -137,8 +137,21 @@ typedef struct dt_iop_contrastntexture_data_t
+   float midtones_pivot;
+   float midtones_width;
+   float midtones_polynomial[3];
++  int immage_display;
+ } dt_iop_contrastntexture_data_t;
+ 
++// Set only on Immage's CPU diagnostic follower: 0 is off, else the band to
++// preview plus one (coarse, medium, fine or the low pass), as the GUI's mask buttons.
++#pragma GCC visibility push(default)
++void immage_contrastntexture_display_mask(dt_dev_pixelpipe_iop_t *piece, int display);
++#pragma GCC visibility pop
++
++void immage_contrastntexture_display_mask(dt_dev_pixelpipe_iop_t *piece, int display)
++{
++  dt_iop_contrastntexture_data_t *d = piece->data;
++  d->immage_display = display;
++}
++
+ typedef struct dt_iop_contrastntexture_global_data_t
+ {
+   int kernel_luminance;
+@@ -479,7 +492,12 @@ void process(dt_iop_module_t *self,
+   // Display output
+   dt_iop_contrastntexture_details_display_t details_display = DT_LC_MASK_OFF;
+   gboolean display_mask = FALSE;
+-  if(self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe))
++  if(d->immage_display)
++  {
++    details_display = d->immage_display - 1;
++    display_mask = TRUE;
++  }
++  else if(self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe))
+   {
+     dt_iop_gui_enter_critical_section(self);
+     details_display = g->details_display;
+@@ -739,7 +757,12 @@ int process_cl(dt_iop_module_t *self,
+   float gain_per_pyramid_level[MAX_ITERATIONS] = { 0.0f };
+   dt_iop_contrastntexture_details_display_t details_display = DT_LC_MASK_OFF;
+   gboolean display_mask = FALSE;
+-  if(self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe))
++  if(d->immage_display)
++  {
++    details_display = d->immage_display - 1;
++    display_mask = TRUE;
++  }
++  else if(self->dev->gui_attached && g && dt_pipe_is_full(piece->pipe))
+   {
+     dt_iop_gui_enter_critical_section(self);
+     details_display = g->details_display;
+diff --git a/src/iop/rawoverexposed.c b/src/iop/rawoverexposed.c
+index e241b2985b..12d1ce310f 100644
+--- a/src/iop/rawoverexposed.c
++++ b/src/iop/rawoverexposed.c
+@@ -175,7 +175,7 @@ void process(dt_iop_module_t *self,
+     }
+ 
+     // where did they come from?
+-    dt_dev_distort_backtransform_plus(self->dev, self->dev->full.pipe, iop_order, DT_DEV_TRANSFORM_DIR_BACK_INCL, bufptr, roi_out->width);
++    dt_dev_distort_backtransform_plus(self->dev, self->dev->full.pipe ? self->dev->full.pipe : piece->pipe, iop_order, DT_DEV_TRANSFORM_DIR_BACK_INCL, bufptr, roi_out->width);
+ 
+     for(int i = 0; i < roi_out->width; i++)
+     {
+@@ -298,7 +298,7 @@ int process_cl(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, cl_mem dev_
+     }
+ 
+     // where did they come from?
+-    dt_dev_distort_backtransform_plus(self->dev, self->dev->full.pipe, self->iop_order, DT_DEV_TRANSFORM_DIR_BACK_INCL, bufptr, roi_out->width);
++    dt_dev_distort_backtransform_plus(self->dev, self->dev->full.pipe ? self->dev->full.pipe : piece->pipe, self->iop_order, DT_DEV_TRANSFORM_DIR_BACK_INCL, bufptr, roi_out->width);
+   }
+ 
+   dev_coord = dt_opencl_copy_host_to_device_constant(devid, coordbufsize, coordbuf);
+@@ -403,7 +403,7 @@ void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_
+   const gboolean fullpipe = dt_pipe_is_full(piece->pipe);
+   const gboolean sensorok = (image->flags & DT_IMAGE_4BAYER) == 0;
+ 
+-  piece->enabled = dev->rawoverexposed.enabled && fullpipe && dev->gui_attached && sensorok;
++  piece->enabled = dev->rawoverexposed.enabled && fullpipe && sensorok;
+ 
+   if(image->buf_dsc.datatype != TYPE_UINT16 || !image->buf_dsc.filters) piece->enabled = FALSE;
+ }

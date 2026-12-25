@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Both inputs are linear in the pipe working space. Use its XYZ Y row,
+// not fixed Rec.709 coefficients, to separate film colour from print tone.
+#pragma once
+#include <math.h>
+
+static inline void immage_film_grade(const float *base, float *film, const float *weights,
+                                     float color, float tone, float peak)
+{
+  if(color == 0.f && tone == 0.f)
+  {
+    for(int c = 0; c < 3; c++) film[c] = base[c];
+    return;
+  }
+  if(color == 1.f && tone == 1.f) return;
+  const float y0 = base[0]*weights[0] + base[1]*weights[1] + base[2]*weights[2];
+  const float y1 = film[0]*weights[0] + film[1]*weights[1] + film[2]*weights[2];
+  const float target = fmaxf(0.f, y0 + tone * (y1 - y0));
+  // A black pixel has no reliable hue. Borrow the other input's ratios.
+  float high = 0.f, low = 0.f;
+  for(int c = 0; c < 3; c++)
+  {
+    const float a = y0 > 1e-7f ? base[c]/y0 : (y1 > 1e-7f ? film[c]/y1 : 1.f);
+    const float b = y1 > 1e-7f ? film[c]/y1 : a;
+    film[c] = target * (a + color * (b - a));
+    high = fmaxf(high, film[c]);
+    low = fminf(low, film[c]);
+  }
+  // Contract toward neutral at constant luminance instead of clipping channels.
+  float fit = high > peak && high > target ? fmaxf(0.f, (peak-target)/(high-target)) : 1.f;
+  if(low < 0.f) fit = fminf(fit, target/(target-low));
+  if(fit < 1.f)
+    for(int c = 0; c < 3; c++) film[c] = target + fit * (film[c] - target);
+}

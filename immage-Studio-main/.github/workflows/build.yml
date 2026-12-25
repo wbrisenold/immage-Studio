@@ -1,0 +1,629 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 the Immage authors
+
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      checks_only:
+        description: Run validation without rebuilding platform packages
+        type: boolean
+        default: false
+      diagnostic_x64:
+        description: Build only Linux x86_64 plus checks for a native diagnostic run
+        type: boolean
+        default: false
+      windows_arm64:
+        description: Build only the experimental native Windows ARM64 installer
+        type: boolean
+        default: false
+      appimagehub_check:
+        description: Start the released x86_64 AppImage as the AppImage catalog's test does
+        type: boolean
+        default: false
+  # release.yml's builds reuse dependency caches and sign updater bundles
+  # (app/src-tauri/tauri.release.conf.json)
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  appimagehub-check:
+    if: ${{ inputs.appimagehub_check }}
+    uses: $/.github/workflows/appimagehub-check.yml
+
+  checks:
+    if: ${{ !inputs.windows_arm64 }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # the whole history, for gitleaks
+          fetch-depth: 0
+      # The Linux AppImage's bundler runs the appstreamcli of the Linux build's
+      # runner (Ubuntu 22.04, appstream 0.15) and fails the bundle on a
+      # rejected file; check it here with that version, explained.
+      - name: AppStream metadata check
+        run: |
+          docker run --rm -v "$PWD/app/src-tauri/linux:/m:ro" ubuntu:22.04 sh -c \
+            'apt-get update -qq >/dev/null && apt-get install -y -qq appstream >/dev/null &&
+             appstreamcli --version && appstreamcli validate --no-net --explain /m/Immage.appdata.xml'
+      - name: release asset checks
+        run: python3 -I scripts/test_release_assets.py
+      - name: test Accelerator install commands
+        run: python3 -I scripts/test_accelerator_install_guide.py
+      - name: model pin checks
+        run: python3 -I scripts/test_pin_models.py
+      - name: darktable translation import checks
+        run: python3 -I scripts/test_sync_darktable_locales.py
+      - name: upstream copy checks
+        run: python3 -I scripts/test_check_upstream_copies.py
+      - name: ONNX Runtime fetch checks
+        run: python3 -I scripts/test_fetch_onnxruntime.py
+      - name: gitleaks
+        run: |
+          v=8.30.1
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_${v}_linux_x64.tar.gz" | sha256sum -c
+          tar -xzf "gitleaks_${v}_linux_x64.tar.gz" gitleaks
+          ./gitleaks git --redact --no-banner "$GITHUB_WORKSPACE"
+      - name: zizmor
+        run: pipx run zizmor==1.31.1 --persona=regular --format=github .github/workflows
+        env:
+          # for its online audits: known-vulnerable and impostor action pins
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: system packages for tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev
+      - run: sh app/scripts/fetch_immporter.sh
+      - run: npm ci
+        working-directory: app
+      - run: npx tsc --noEmit
+        working-directory: app
+      - name: no HTML or code injection sinks
+        run: sh scripts/check_web_sinks.sh
+      # the other verify/*.test.mjs need a built engine; list new engine-free ones here
+      - name: front-end checks that need no engine
+        run: |
+          node --test \
+            verify/agx-profiles.test.mjs \
+            verify/snapshots-state.test.mjs \
+            verify/ai-packs.test.mjs \
+            verify/mcp-film.test.mjs \
+            verify/mcp-masks.test.mjs \
+            verify/catalog-ui.test.mjs \
+            verify/stats-catalog.test.mjs \
+            verify/stats-degenerate.test.mjs \
+            verify/stats-exposure.test.mjs \
+            verify/stats-model.test.mjs \
+            verify/stats-places.test.mjs \
+            verify/stats-thumbs.test.mjs \
+            verify/stats-top.test.mjs \
+            verify/window-title.test.mjs \
+            verify/folder-tree.test.mjs \
+            verify/i18n-keys.test.mjs \
+            verify/ai-mask-paste.test.mjs \
+            verify/pixel-mask-page.test.mjs \
+            verify/batch-reset.test.mjs \
+            verify/blocking-commands.test.mjs \
+            verify/meta-batch.test.mjs \
+            verify/chord-actions.test.mjs \
+            verify/color-range.test.mjs \
+            verify/locales.test.mjs \
+            verify/capture-sequence.test.mjs \
+            verify/om-more-values.test.mjs \
+            verify/live-grid.test.mjs \
+            verify/live-view-transform.test.mjs \
+            verify/negative-roll.test.mjs \
+            verify/field-text.test.mjs \
+            verify/contrast-equalizer.test.mjs \
+            verify/cull-model.test.mjs \
+            verify/cull-learn.test.mjs \
+            verify/cull-edit.test.mjs \
+            verify/cull-keys.test.mjs \
+            verify/cull-strings.test.mjs \
+            verify/culling.test.mjs \
+            verify/selection-identity.test.mjs \
+            verify/culling-zoom.test.mjs \
+            verify/crop-corner.test.mjs \
+            verify/jpeg-crop.test.mjs \
+            verify/crop-transition.test.mjs \
+            verify/demosaic-options.test.mjs \
+            verify/curves.test.mjs \
+            verify/detail-preview.test.mjs \
+            verify/edit-in-choice.test.mjs \
+            verify/edited-previews.test.mjs \
+            verify/engine-commands.test.mjs \
+            verify/engine-state.test.mjs \
+            verify/export-format.test.mjs \
+            verify/export-presets-order.test.mjs \
+            verify/file-menu.test.mjs \
+            verify/filter-rejected.test.mjs \
+            verify/find-model.test.mjs \
+            verify/find-facets.test.mjs \
+            verify/find-range.test.mjs \
+            verify/saved-filters.test.mjs \
+            verify/stacking.test.mjs \
+            verify/film-window.test.mjs \
+            verify/folder-edits.test.mjs \
+            verify/folder-source.test.mjs \
+            verify/fit-preview.test.mjs \
+            verify/front-logic.test.mjs \
+            verify/gui-suites.test.mjs \
+            verify/gpu-check.test.mjs \
+            verify/grid-browse.test.mjs \
+            verify/grid-size.test.mjs \
+            verify/accel-connection.test.mjs \
+            verify/advanced-search.test.mjs \
+            verify/batch-transform.test.mjs \
+            verify/clip-luminance.test.mjs \
+            verify/cull-actions.test.mjs \
+            verify/cull-lightbox.test.mjs \
+            verify/compare-align.test.mjs \
+            verify/custom-hsl.test.mjs \
+            verify/hidden-modules.test.mjs \
+            verify/justified-layout.test.mjs \
+            verify/lens-method.test.mjs \
+            verify/negative-adjust.test.mjs \
+            verify/negative-profiles.test.mjs \
+            verify/negative-wb.test.mjs \
+            verify/photo-marks.test.mjs \
+            verify/roll-calibration.test.mjs \
+            verify/shooting-sessions.test.mjs \
+            verify/slider-slow-drag.test.mjs \
+            app/tests/aspectRatio.test.mjs \
+            app/tests/justifiedLayout.test.mjs \
+            app/tests/justifiedThumbnails.test.mjs \
+            verify/import-view.test.mjs \
+            verify/menus.test.mjs \
+            verify/mask-module-flags.test.mjs \
+            verify/mask-modules.test.mjs \
+            verify/module-others.test.mjs \
+            verify/perf-diagnostics.test.mjs \
+            verify/performance-tuner.test.mjs \
+            verify/perf-tracing.test.mjs \
+            verify/pixel-worker.test.mjs \
+            verify/preset-film.test.mjs \
+            verify/preview-handoff.test.mjs \
+            verify/saturation-curve.test.mjs \
+            verify/colorzones-graph.test.mjs \
+            verify/secondary-click.test.mjs \
+            verify/settings-store.test.mjs \
+            verify/startup-restore.test.mjs \
+            verify/theme.test.mjs \
+            verify/tonemapper-guard.test.mjs \
+            verify/search-identity.test.mjs \
+            verify/search-query-lifecycle.test.mjs \
+            verify/combined-search.test.mjs \
+            verify/local-search-ui.test.mjs \
+            verify/search-prefs.test.mjs \
+            verify/shortcuts-search.test.mjs \
+            verify/typed-commands.test.mjs \
+            verify/undo-stack.test.mjs \
+            verify/ui-updates.test.mjs \
+            verify/upgrade-paths.test.mjs
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: app
+      # Caches are saved by pushes and dispatched builds, not by pull requests (except
+      # the WebKitGTK build, see there): a
+      # PR's entries are readable only by that PR, and Dependabot's PRs helped push the
+      # repository past its 10 GB, evicting the WebKitGTK build (a multi-hour rebuild).
+      # A PR still restores what its base branch and main saved.
+      # rust-cache saves nothing after an exact hit, so an entry saved before
+      # `cargo test` joined this job (clippy's output only) was restored and
+      # kept forever, and the tests compiled from cold every run (~9 min).
+      # change this key when the job's cargo steps change
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+          save-if: ${{ github.event_name != 'pull_request' && !inputs.release }}
+          key: clippy-test
+      - name: cargo clippy
+        working-directory: app/src-tauri
+        # tauri's build script checks that the bundled resources exist; the
+        # engine is not built in this job, so stand-ins are enough
+        run: |
+          mkdir -p resources/darktable resources/webext
+          touch resources/notices.txt
+          cargo clippy --locked -- -D warnings
+      - name: cargo test
+        working-directory: app/src-tauri
+        run: cargo test --locked
+      # fails on a RustSec vulnerability in Cargo.lock; unmaintained and
+      # unsound crates (all from tauri and gtk-rs) are only reported
+      - name: cargo audit
+        working-directory: app/src-tauri
+        # the release binary: `cargo install` compiles for 5 minutes, and the
+        # rust cache does not save it again on an exact hit
+        run: |
+          v=0.22.2 t=x86_64-unknown-linux-gnu
+          curl -fsSL -o "$RUNNER_TEMP/cargo-audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$v/cargo-audit-$t-v$v.tgz"
+          echo "ab28a1bdb54db4d5d8ad5981cf1f959410370b3d28250dbd35f6a44248620e39  $RUNNER_TEMP/cargo-audit.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$RUNNER_TEMP" --strip-components 1 "cargo-audit-$t-v$v/cargo-audit"
+          "$RUNNER_TEMP/cargo-audit" audit
+
+  macos:
+    if: ${{ !inputs.diagnostic_x64 && !inputs.windows_arm64 && !inputs.checks_only }}
+    # each architecture is built natively: Apple silicon on macos-15, Intel on
+    # macos-15-intel. scripts/build.sh picks the CPU flags and ONNX Runtime for
+    # the machine it runs on
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      # cmake reads these when build.sh configures darktable
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      # no submodules here: scripts/build.sh checks out darktable and only
+      # the submodules of its own that the engine needs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26.3
+        # the pinned darktable's rawspeed requires Xcode 26.3+ (apple clang
+        # 17.0.0.17000604); the macos-15 images default to Xcode 16.4
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+      - name: pin Homebrew to its last Intel packages
+        # Homebrew stopped building Intel packages in September 2026: with
+        # today's recipes gtk+3, llvm and rust all compile from source, for
+        # hours. the recipes of 2026-08-30 still name Intel packages for
+        # everything in the Brewfile but exiv2, which compiles in minutes
+        if: ${{ matrix.arch == 'x64' }}
+        env:
+          CORE_COMMIT: f8083419a4aaf95d9693b68422e3e98d6e2e83ba
+        run: |
+          core="$(brew --repository)/Library/Taps/homebrew/homebrew-core"
+          rm -rf "$core"
+          git init -q "$core"
+          git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core
+          git -C "$core" fetch -q --depth 1 origin "$CORE_COMMIT"
+          git -C "$core" checkout -q FETCH_HEAD
+          {
+            echo HOMEBREW_NO_INSTALL_FROM_API=1
+            echo HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            echo HOMEBREW_BUNDLE_NO_UPGRADE=1
+          } >> "$GITHUB_ENV"
+      - name: homebrew packages
+        run: brew bundle install --file .github/Brewfile
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+        with:
+          save: ${{ github.event_name != 'pull_request' && !inputs.release }}
+          key: macos-${{ matrix.arch }}
+          max-size: 2G
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+          save-if: ${{ github.event_name != 'pull_request' && !inputs.release }}
+      - run: npm ci
+        working-directory: app
+      - run: sh scripts/build.sh
+        env:
+          # darktable's FindONNXRuntime.cmake asks the GitHub API for the
+          # archive's hash; unauthenticated, the runner's shared IP is
+          # rate-limited and configure fails
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # a release's: the updater's bundles, signed
+          IMMAGE_TAURI_CONFIG: ${{ inputs.release && format('{0}/app/src-tauri/tauri.release.conf.json', github.workspace) || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+      - name: the command line runs its presets script
+        run: |
+          # embedded by the build (cli_js.rs) and run in QuickJS
+          list=$(app/src-tauri/target/release/immage presets list)
+          echo "$list" | grep -q 'builtin:Default' || { echo "presets list: $list"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: immage-macos-${{ matrix.arch }}
+          path: |
+            build/dmg/*.dmg
+            app/src-tauri/target/release/bundle/macos/*.app.tar.gz*
+          if-no-files-found: error
+
+  # each architecture natively; windows_arm64 builds that one alone
+  windows:
+    if: ${{ !inputs.diagnostic_x64 && !inputs.checks_only }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.windows_arm64 && '[{"arch":"arm64","runner":"windows-11-arm","msystem":"CLANGARM64"}]' || '[{"arch":"x64","runner":"windows-2025","msystem":"UCRT64"},{"arch":"arm64","runner":"windows-11-arm","msystem":"CLANGARM64"}]') }}
+    name: windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      # the runner's git turns LF into CRLF on checkout, which breaks the
+      # shell scripts and makes the darktable patch fail to apply
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the packages app/WINDOWS.md lists, plus ccache
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          install: >-
+            git intltool po4a
+          # each for the matrix's own toolchain
+          pacboy: >-
+            cc:p cmake:p ninja:p ccache:p libxslt:p python-jsonschema:p curl:p drmingw:p exiv2:p
+            cc-libs:p gettext:p gtk3:p imath:p iso-codes:p lcms2:p lensfun:p libarchive:p
+            libavif:p libheif:p libjpeg-turbo:p libjxl:p libpng:p libraw:p librsvg:p libtiff:p
+            libwebp:p libxml2:p omp:p openexr:p openjpeg2:p potrace:p pugixml:p sqlite3:p zlib:p
+            json-glib:p
+      # restore and save as separate steps: actions/cache only saves when the
+      # job succeeds, and a failed engine build is when the cache helps most
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: webkit-cache
+        with:
+          path: .ccache
+          key: ccache-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-windows-${{ matrix.arch }}-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+          save-if: ${{ github.event_name != 'pull_request' && !inputs.release }}
+      # the engine, in MSYS2's shell, which does not see Windows' Node: the
+      # node packages are installed from PowerShell below
+      - run: sh scripts/build.sh
+        shell: msys2 {0}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: ccache -s
+        if: always()
+        shell: msys2 {0}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ always() && github.event_name != 'pull_request' && !inputs.release }}
+        with:
+          path: .ccache
+          key: ccache-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: the app and its installers
+        run: |
+          cd immporter; npm ci
+          cd ..\app; npm ci
+          if ($env:IMMAGE_TAURI_CONFIG) { npm run tauri build -- --config $env:IMMAGE_TAURI_CONFIG }
+          else { npm run tauri build }
+        env:
+          # a release's: the updater's bundles, signed
+          IMMAGE_TAURI_CONFIG: ${{ inputs.release && format('{0}/app/src-tauri/tauri.release.conf.json', github.workspace) || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+      # the Windows pipe code has no other test; x64 only. --release reuses what
+      # the build above compiled
+      - name: the assistant link's tests
+        if: ${{ matrix.arch == 'x64' }}
+        working-directory: app/src-tauri
+        run: cargo test --release --locked assistant_link
+      - name: the command line answers through its console program
+        run: |
+          $said = & app\src-tauri\target\release\immage-cli.exe --version
+          if ($LASTEXITCODE -ne 0 -or "$said" -notmatch '^Immage \d') { throw "immage-cli --version: $LASTEXITCODE $said" }
+          & app\src-tauri\target\release\immage-cli.exe backup bogus
+          if ($LASTEXITCODE -ne 2) { throw "immage-cli gave $LASTEXITCODE, not 2" }
+          # the presets script runs (QuickJS, cli_js.rs) and was embedded
+          $list = & app\src-tauri\target\release\immage-cli.exe presets list
+          if ($LASTEXITCODE -ne 0 -or "$list" -notmatch 'builtin:Default') { throw "immage-cli presets list: $LASTEXITCODE $list" }
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: immage-windows-${{ matrix.arch }}
+          path: |
+            app/src-tauri/target/release/bundle/nsis/*.exe*
+          if-no-files-found: error
+
+  linux:
+    if: ${{ !inputs.windows_arm64 && !inputs.checks_only }}
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.diagnostic_x64 && '[{"arch":"x64","runner":"ubuntu-22.04","cc":"gcc-14","cxx":"g++-14"}]' || '[{"arch":"x64","runner":"ubuntu-22.04","cc":"gcc-14","cxx":"g++-14"},{"arch":"arm64","runner":"ubuntu-22.04-arm","cc":"gcc-14","cxx":"g++-14"}]') }}
+    # Build the bundled WebKit on glibc 2.35, including for Mint 22.x.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      # Tauri bundles with linuxdeploy, itself an AppImage, which otherwise
+      # needs FUSE
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: system packages and WebKitGTK build dependencies
+        run: |
+          # Launchpad's PPAs can answer 503 for long stretches. apt keeps the
+          # packages it has fetched, so each new attempt asks only for the rest.
+          retry() {
+            attempt=1
+            until "$@"; do
+              [ "$attempt" -lt 20 ] || return 1
+              echo "attempt $attempt failed, trying again in 60 seconds: $*"
+              attempt=$((attempt + 1))
+              sleep 60
+            done
+          }
+          retry sudo add-apt-repository -y -n ppa:savoury1/graphics
+          retry sudo add-apt-repository -y -n ppa:savoury1/ffmpeg4
+          retry sudo add-apt-repository -y -n ppa:savoury1/display
+          retry sudo add-apt-repository -y -n ppa:ubuntu-toolchain-r/test
+          # Without --error-on=any a PPA index that failed is only a warning,
+          # and the install then picks the wrong package versions.
+          retry sudo apt-get update --error-on=any
+          packages=$(grep -v '^#' .github/ubuntu-packages.txt)
+          # Jammy ARM64 lacks these PPA libraries; build_linux_deps supplies
+          # them before WebKit is configured (including its JPEG XL dependency).
+          if [ "$(uname -m)" = aarch64 ]; then
+            packages=$(printf '%s\n' "$packages" | grep -Ev '^(libjxl-dev|libsharpyuv-dev|libopenexr-dev)$')
+          fi
+          # The runner can have LLVM's conflicting libunwind development files.
+          # Keep libunwind's runtime and headers on the same Ubuntu version.
+          printf '%s\n' 'Package: libunwind8 libunwind-dev' 'Pin: release o=Ubuntu' 'Pin-Priority: 1001' | sudo tee /etc/apt/preferences.d/immage-libunwind
+          # apt's own delayed retries flooded the log with hundreds of thousands
+          # of warnings during an outage; the loop above does the retrying here.
+          retry sudo apt-get install -y --allow-downgrades -o Acquire::Retries=0 $packages libunwind-dev libunwind-14-dev-
+      - run: sh app/scripts/build_linux_deps.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: webkit-cache
+        with:
+          path: build/webkitgtk/install
+          key: webkitgtk-2.54.2-ubuntu22-${{ matrix.arch }}-${{ matrix.cc }}-${{ hashFiles('app/scripts/build_webkitgtk.sh', 'patches/webkitgtk-*.patch') }}
+      - name: build WebKitGTK 2.54.2
+        run: sh app/scripts/build_webkitgtk.sh
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # a pull request still saves its WebKitGTK build: a release PR cannot read its
+        # branch's entry, and a rerun after a fix would rebuild it for hours
+        if: ${{ steps.webkit-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: build/webkitgtk/install
+          key: webkitgtk-2.54.2-ubuntu22-${{ matrix.arch }}-${{ matrix.cc }}-${{ hashFiles('app/scripts/build_webkitgtk.sh', 'patches/webkitgtk-*.patch') }}
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+        with:
+          save: ${{ github.event_name != 'pull_request' && !inputs.release }}
+          key: linux-ubuntu22-webkit254-${{ matrix.arch }}
+          max-size: 2G
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+          save-if: ${{ github.event_name != 'pull_request' && !inputs.release }}
+          key: linux-ubuntu22-webkit254-${{ matrix.arch }}
+      - run: npm ci
+        working-directory: app
+      - run: sh scripts/build.sh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # a release's: the updater's bundles, signed
+          IMMAGE_TAURI_CONFIG: ${{ inputs.release && format('{0}/app/src-tauri/tauri.release.conf.json', github.workspace) || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+      - name: the command line runs its presets script
+        run: |
+          # embedded by the build (cli_js.rs) and run in QuickJS, with no display
+          list=$(env -u DISPLAY -u WAYLAND_DISPLAY app/src-tauri/target/release/immage presets list)
+          echo "$list" | grep -q 'builtin:Default' || { echo "presets list: $list"; exit 1; }
+      - name: test WebKit packaging checks
+        run: |
+          python3 -I scripts/test_webkit_bundle.py
+          python3 -I scripts/test_appimage_launcher.py
+      - name: verify bundled WebKitGTK and JavaScriptCore
+        run: |
+          python3 -I app/scripts/check_webkit_bundle.py \
+            app/src-tauri/target/release/bundle/appimage/Immage.AppDir 2.54.2 --max-glibc 2.35
+          python3 -I app/scripts/check_appimage_launcher.py app/src-tauri/target/release/bundle/appimage/Immage.AppDir
+          python3 -I app/scripts/check_gstreamer_bundle.py app/src-tauri/target/release/bundle/appimage/Immage.AppDir
+      - name: verify packaged C++ runtimes
+        run: |
+          python3 -I scripts/test_engine_private_runtimes.py
+          image=$(realpath app/src-tauri/target/release/bundle/appimage/*.AppImage)
+          extracted=$(mktemp -d)
+          trap 'rm -rf "$extracted"' EXIT
+          (cd "$extracted" && "$image" --appimage-extract > /dev/null)
+          python3 -I app/scripts/check_engine_private_runtimes.py "$extracted/squashfs-root" --bundled
+          # The engine writes lossless-JPEG DNGs only when built against
+          # libjpeg-turbo 3 (jpeg_enable_lossless); older ones silently fall
+          # back to uncompressed DNGs. Fail if the bundle lacks the new library.
+          # libjpeg-turbo 3 versions its symbols: nm prints
+          # jpeg_enable_lossless@@LIBJPEG_8.0, and @LIBJPEG_8.0 where used.
+          # The engine's own copy, not another component's
+          root="$extracted/squashfs-root/usr/lib/Immage/darktable"
+          jpeg=$(find "$root" -name 'libjpeg.so.8*' -type f | head -n 1)
+          [ -n "$jpeg" ] || { echo "no libjpeg.so.8 in the engine's bundle"; exit 1; }
+          nm -D --defined-only "$jpeg" | grep -Eq ' jpeg_enable_lossless(@.*)?$' ||
+            { echo "$jpeg lacks jpeg_enable_lossless (libjpeg-turbo < 3)"; exit 1; }
+          nm -D --defined-only "$jpeg" | grep -Eq ' jpeg16_write_scanlines(@.*)?$' ||
+            { echo "$jpeg lacks jpeg16_write_scanlines"; exit 1; }
+          used=0
+          for bin in "$root/bin/darktable-engine" $(find "$root" -name 'libdarktable.so*' -type f); do
+            nm -D --undefined-only "$bin" | grep -Eq ' jpeg_enable_lossless(@.*)?$' && used=1
+          done
+          [ "$used" = 1 ] || { echo "no darktable binary calls jpeg_enable_lossless: built without lossless DNG"; exit 1; }
+          # The bundled engine must start: a library bundled at the wrong
+          # version fails only at load time (exit 127, symbol lookup error).
+          timeout 300 "$extracted/squashfs-root/usr/lib/Immage/darktable/bin/darktable-engine" < /dev/null > /dev/null
+      - name: diagnostic build identity and instructions
+        if: ${{ inputs.diagnostic_x64 }}
+        working-directory: app/src-tauri/target/release/bundle/appimage
+        run: |
+          sha256sum *.AppImage > diagnostic-SHA256SUMS.txt
+          printf 'Diagnostic commit: %s\n' "$GITHUB_SHA" > diagnostic-README.txt
+          cat >> diagnostic-README.txt <<'EOF'
+          Unsigned manual-test build; no release or updater publication.
+          Close installed Immage. Extract this archive, then:
+            sha256sum -c diagnostic-SHA256SUMS.txt
+            chmod +x ./*.AppImage
+          Launch the AppImage and open the same copied photo used for 0.41.1.
+          Preferences > Performance > Measuring > GUI benchmark > Run.
+          Run once at 100% and once at 125%; record scale and refresh rate.
+          Keep the app visible, with the same window size and performance settings.
+          Return both JSON reports from the benchmarks folder shown when finished.
+          Preview resolution is unchanged. These reports add transport diagnostics.
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: immage-linux-${{ matrix.arch }}
+          path: |
+            app/src-tauri/target/release/bundle/appimage/*.AppImage*
+            app/src-tauri/target/release/bundle/appimage/diagnostic-*.txt
+          if-no-files-found: error

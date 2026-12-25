@@ -1,0 +1,941 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 the Immage authors
+
+// the open folder's images as the engine's in-memory library reports them,
+// and their thumbnails
+import { commands } from "./commands";
+import { listen } from "@tauri-apps/api/event";
+import { fetchImmichThumb } from "./immich";
+import { settings } from "./settings";
+import type { FolderSource } from "./folderSource";
+import { bitmapAspectRatio } from "./aspectRatio";
+
+export type Exif = {
+  maker: string; model: string; lens: string;
+  body_serial?: string; // absent in older cached entries and Immich search results
+  exposure: number; aperture: number; iso: number; focal_length: number;
+  exposure_bias: number; focus_distance: number; datetime: string;
+  crop_factor?: number; // 0 or absent when not recorded
+  // the file's modified time, sent only when there is no capture time
+  file_datetime?: string;
+  capture_time_raw?: string;
+  capture_offset?: string;
+  file_width?: number;
+  file_height?: number;
+};
+
+export function usableLensLabel(value?: string | null): string {
+  const lens = value?.trim() ?? "";
+  return /^(?:n\/a|none|unknown|\(unknown\)|other lens|manual lens|unknown lens.*|unknown \(.*|no lens.*|0x[0-9a-f]+|[0-9 .+()\/\-]*)$/i.test(lens)
+    ? "" : lens;
+}
+
+// when a photo was taken, for its order and the date filters: its file's
+// modified time when the camera recorded none. "YYYY:MM:DD HH:MM:SS", or ""
+export const takenAt = (i: Known) => i.exif.datetime || i.exif.file_datetime || "";
+
+export type ImageEntry = {
+  localIndex?: { assetId: string; variantId: string; subject: string };
+  // a search result known from the Library Index alone, whose drive may be away
+  indexOnly?: boolean;
+  imgid: number;
+  media_kind?: "photo" | "video" | null;
+  video_fingerprint?: string | null;
+  location?: { latitude: number; longitude: number } | null;
+  path: string;
+  filename: string;
+  derived_from?: string | null;
+  rating: number;     // 0-5
+  rejected: boolean;
+  labels: number;     // bits: red 1, yellow 2, green 4, blue 8, purple 16
+  edited: boolean;
+  width: number;
+  height: number;
+  exif: Exif;
+  keywords?: string[];  // darktable's tags, "|" between levels (absent on Immich results)
+  metadata?: Partial<Record<"title" | "description" | "creator" | "publisher" | "rights" | "notes" | "lens_override", string>> | null;
+  version_name?: string | null;
+  // darktable's version of the file: Lightroom's virtual copies are every
+  // version but the lowest, which is the original (absent on Immich results)
+  version?: number;
+  copy?: boolean;
+  morfphotoPreview?: boolean | null;
+  // an Immich search result (immich.ts): the server's asset, and the file on
+  // this computer when its external library is here too; mappedPath is where
+  // that file would be, there or not
+  remote?: { assetId: string; originalPath: string; localPath: string | null; mappedPath?: string };
+};
+
+// an image as the folder's last read found it (open_folder's snapshot),
+// shown before this read has reached it; the engine's imgid comes then
+export type Known = Omit<ImageEntry, "imgid">;
+
+// The XMP keyword is shared by Immage, morfPhoto and Immich; keep it language-independent.
+export const PICK_KEYWORD = "Pick";
+export const isPicked = (photo: Pick<ImageEntry, "keywords">) => photo.keywords?.includes(PICK_KEYWORD) ?? false;
+// a known image's thumbnail in the ThumbLoader, until it has an imgid
+export const knownKey = (i: Known) => `${i.version ?? 0}:${i.path}`;
+
+export { LABEL_COLORS } from "./starRating";
+
+// with `recursive`, the photos of its subfolders too, as Lightroom's
+// Include Photos from Subfolders. `onBatch` hears each batch as the engine
+// reads it, with how far it has got, and once before the first with every
+// file to be read (`files`, in the order they will come). before that, for
+// a folder read before, it hears what the last read found (`known`). `skip` lists
+// subfolders taken off the folder tree, left out of `recursive`. `onSource`
+// hears, after the photos of a folder under the morfPhoto mapping are out,
+// whether its drive is offline and whether they are the local copy of the
+// catalog (folderSource.ts). opening
+// another folder stops this one, which then rejects with "superseded"
+let folderToken = 0;
+export async function openFolder(path: string, recursive = false, skip: string[] = [],
+                                 onBatch?: (images: ImageEntry[], done: number, total: number, files?: string[],
+                                            known?: Known[], syncedThumbnails?: boolean) => void,
+                                 onSource?: (source: FolderSource) => void,
+): Promise<ImageEntry[]> {
+  const token = ++folderToken;
+  type Progress = { token: number; done: number; total: number; images: ImageEntry[]; files?: string[]; known?: Known[]; syncedThumbnails?: boolean };
+  const off = await listen<Progress>("folder-progress", (e) => {
+    const p = e.payload;
+    if (p.token === token && token === folderToken) onBatch?.(p.images, p.done, p.total, p.files, p.known, p.syncedThumbnails);
+  });
+  const offSource = await listen<FolderSource & { token: number }>("folder-source", (e) => {
+    const { token: from, ...source } = e.payload;
+    if (from === token && token === folderToken) onSource?.(source);
+  });
+  try {
+    if (token !== folderToken) throw "superseded";
+    const reply = await commands.openFolder(path, recursive, skip, token);
+    if (token !== folderToken) throw "superseded";
+    return reply.images;
+  } catch (e) {
+    if (token !== folderToken) throw "superseded";
+    throw e;
+  } finally {
+    off();
+    // the event follows the rows, and may land just after the reply
+    window.setTimeout(offSource, 1500);
+  }
+}
+
+// a folder's photos by capture time, as Lightroom's default sort. the
+// engine's "YYYY:MM:DD HH:MM:SS" sorts as text; a photo without one goes by
+// its file's time (takenAt), photos with neither go last, and ties keep the
+// name order the folder was read in
+const editSource = (path: string) => path.replace(/-Edit(?=\.tiff?$)/i, "");
+
+export function byCaptureTime<T extends Known>(images: T[]): T[] {
+  const sorted = [...images].sort((a, b) => {
+    const p = takenAt(a), q = takenAt(b);
+    return !p || !q ? Number(!p) - Number(!q) : p < q ? -1 : p > q ? 1 : 0;
+  });
+  if (!sorted.some(image => image.derived_from || editSource(image.path) !== image.path)) return sorted;
+
+  const photos = new Map<string, T[]>();
+  for (const image of sorted) {
+    if (!photos.has(image.path)) photos.set(image.path, []);
+    photos.get(image.path)!.push(image);
+  }
+  const derived = new Set<string>();
+  const children = new Map<string, string[]>();
+  for (const [path, versions] of photos) {
+    const source = versions.find(image => image.derived_from)?.derived_from ?? editSource(path);
+    if (source === path || !photos.has(source)) continue;
+    derived.add(path);
+    if (!children.has(source)) children.set(source, []);
+    children.get(source)!.push(path);
+  }
+  for (const paths of children.values()) paths.sort().reverse();
+
+  const anchors = new Map<string, T>();
+  for (const path of children.keys()) {
+    if (derived.has(path)) continue;
+    const versions = photos.get(path)!;
+    anchors.set(path, versions.find(image => !image.copy) ?? versions[0]);
+  }
+  const result: T[] = [];
+  for (const image of sorted) {
+    if (derived.has(image.path)) continue;
+    const anchor = anchors.get(image.path);
+    if (!anchor || takenAt(image) !== takenAt(anchor)) {
+      result.push(image);
+      continue;
+    }
+    if (image !== anchor) continue;
+    result.push(anchor);
+    for (const copy of photos.get(image.path)!) {
+      if (copy !== anchor && takenAt(copy) === takenAt(anchor)) result.push(copy);
+    }
+    const pending = [...children.get(image.path)!];
+    while (pending.length) {
+      const path = pending.pop()!;
+      const versions = photos.get(path);
+      if (!versions) continue;
+      photos.delete(path);
+      for (const version of versions) result.push(version);
+      for (const child of children.get(path) ?? []) pending.push(child);
+    }
+  }
+  for (const image of sorted) {
+    if (derived.has(image.path) && photos.has(image.path)) result.push(image);
+  }
+  return result;
+}
+
+// the photos read so far and the known ones not yet read, in the order the
+// read will end with, so a known cell keeps its place when its photo is
+// read. the read ones go first: they are the folder's first files, so ties
+// keep the folder's order
+export const withKnown = (read: ImageEntry[], unread: Known[]) => byCaptureTime<ImageEntry | Known>([...read, ...unread]);
+
+// the file's kind as the filmstrip's badge and the type filter name it:
+// its extension, but every raw format is "RAW"
+const NOT_RAW: Record<string, string> = {
+  jpg: "JPEG", jpeg: "JPEG", jpe: "JPEG", tif: "TIFF", tiff: "TIFF", heic: "HEIF", heif: "HEIF", hif: "HEIF",
+  png: "PNG", avif: "AVIF", webp: "WEBP", jxl: "JXL", exr: "EXR", pfm: "PFM", ppm: "PNM", pgm: "PNM",
+  pnm: "PNM", gif: "GIF", j2k: "JPEG 2000", jp2: "JPEG 2000", qoi: "QOI", bmp: "BMP",
+};
+const VIDEO_EXTENSIONS = new Set(["mov", "mp4", "m4v", "mts", "m2ts", "avi", "webm", "mkv"]);
+export const isVideo = (item: Pick<Known, "media_kind" | "filename">) =>
+  item.media_kind ? item.media_kind === "video" : fileKind(item.filename) === "VIDEO";
+
+export const fileKind = (filename: string) => {
+  const ext = filename.match(/\.([^.]+)$/)?.[1].toLowerCase() ?? "";
+  return VIDEO_EXTENSIONS.has(ext) ? "VIDEO" : NOT_RAW[ext] ?? "RAW";
+};
+
+// the file's extension as Find's File type lists it, upper case: ORF, DNG,
+// JPG (also .jpeg and .jpe) and TIFF (also .tif). fileKind stays the
+// coarser name, and a saved filter's older "RAW" or "JPEG" still matches
+export const fileExt = (filename: string) => {
+  const ext = filename.match(/\.([^.]+)$/)?.[1].toUpperCase() ?? "";
+  return ext === "JPEG" || ext === "JPE" ? "JPG" : ext === "TIF" ? "TIFF" : ext;
+};
+// whether a file passes a list of ticked types: one of its extension, its
+// kind ("RAW" is every raw format) or, from older saved filters, its kind name
+export const kindsInclude = (kinds: string[], filename: string, kind = fileKind(filename)) =>
+  !kinds.length || kinds.includes(fileExt(filename)) || kinds.includes(kind);
+
+// a camera's RAW+JPEG (or RAW+HEIF) pair shares its folder and name; this
+// is that shared part, the same for both files
+export const pairKey = (path: string) => path.replace(/\.[^./\\]+$/, "").toLowerCase();
+// what stacks behind a raw: its JPEG or HEIF, and an OM System / Olympus
+// .ORI (the original frame kept beside a High Res Shot's .ORF), which is a
+// raw of its own when alone
+export const isCompanion = (name: string) => {
+  const kind = fileKind(name);
+  return kind === "JPEG" || kind === "HEIF" || /\.ori$/i.test(name);
+};
+// a raw that others can stack behind
+export const isPrimaryRaw = (name: string) => fileKind(name) === "RAW" && !/\.ori$/i.test(name);
+
+// the name endings Immage gives the files it makes from a raw: AI Denoise,
+// generative removal and both in one, numbered when the name was taken
+const GENERATED_SUFFIX = /(?:_raw-denoise|-removed|-enhanced)(?:_([1-9]\d*))?$/;
+
+export type StackFile = { path: string; filename: string; copy?: boolean };
+// one photo's files: the camera original, the DNGs Immage made from it (the
+// most finished first) and the rest (JPEG, HEIF, .ORI)
+export type StackGroup<T> = { original: T; finished: T[]; others: T[] };
+
+// the stacks of a list, each with more than one file. linear: folders reach
+// 140,000 photos
+export function stackGroups<T extends StackFile>(images: readonly T[]): StackGroup<T>[] {
+  // a name's only primary raw; null when it has several, which stack nothing
+  const raws = new Map<string, T | null>();
+  for (const i of images) {
+    if (i.copy || !isPrimaryRaw(i.filename)) continue;
+    const k = pairKey(i.path);
+    raws.set(k, raws.has(k) ? null : i);
+  }
+  // the original a generated file's name leads back to: the shortest stem with
+  // a raw, so a chain resolves to the root even with a step of it deleted
+  const rootOf = (i: T, key: string) => {
+    if (!/\.(dng|jpe?g)$/i.test(i.filename)) return null;
+    let found: { original: T; steps: number; enhanced: boolean; number: number } | null = null;
+    let stem = key, steps = 0, enhanced = false, number = 0;
+    for (let m; (m = GENERATED_SUFFIX.exec(stem));) {
+      if (!steps) number = Number(m[1] ?? 0);
+      enhanced ||= m[0].startsWith("-enhanced");
+      stem = stem.slice(0, m.index);
+      steps++;
+      const original = raws.get(stem);
+      if (original) found = { original, steps, enhanced, number };
+    }
+    return found;
+  };
+  type Ranked = { file: T; steps: number; enhanced: boolean; number: number };
+  const groups = new Map<T, { ranked: Ranked[]; others: T[] }>();
+  for (const i of images) {
+    // a virtual copy stands alone, as Lightroom shows one
+    const primary = isPrimaryRaw(i.filename);
+    if (i.copy || (!primary && !isCompanion(i.filename))) continue;
+    const key = pairKey(i.path);
+    const root = rootOf(i, key);
+    let original = root?.original ?? (primary ? i : null);
+    if (!original) {
+      const beside = raws.get(key);
+      original = beside ? rootOf(beside, key)?.original ?? beside : null;
+    }
+    if (!original) continue;
+    let group = groups.get(original);
+    if (!group) groups.set(original, group = { ranked: [], others: [] });
+    if (i === original) continue;
+    if (primary && root) group.ranked.push({ file: i, ...root });
+    else group.others.push(i);
+  }
+  const out: StackGroup<T>[] = [];
+  for (const [original, { ranked, others }] of groups) {
+    if (!ranked.length && !others.length) continue;
+    ranked.sort((a, b) => Number(b.enhanced) - Number(a.enhanced) || b.steps - a.steps || b.number - a.number);
+    // the camera's own JPEG before one made from the raw
+    others.sort((a, b) => pairKey(a.path).length - pairKey(b.path).length);
+    out.push({ original, finished: ranked.map((r) => r.file), others });
+  }
+  return out;
+}
+
+export const groupFiles = <T>(g: StackGroup<T>): T[] => [...g.finished, g.original, ...g.others];
+
+// the file a collapsed stack shows: the most finished DNG that passes, else the
+// original; a JPEG or HEIF never. `originalOnly`: an Auto Cull, which works on
+// the original
+function coverOf<T>(g: StackGroup<T>, passes: (i: T) => boolean, originalOnly: boolean): T | undefined {
+  return originalOnly ? (passes(g.original) ? g.original : undefined) : [...g.finished, g.original].find(passes);
+}
+
+// with versions stacked: cover -> the files behind it. a stack none of whose
+// raw or DNG passes is left out, so its files show alone
+export function coverPartners<T extends StackFile & { imgid: number }>(
+  groups: readonly StackGroup<T>[], passes: (i: T) => boolean,
+): Map<number, T[]> {
+  const out = new Map<number, T[]>();
+  for (const g of groups) {
+    const cover = coverOf(g, passes, false);
+    if (cover) out.set(cover.imgid, groupFiles(g).filter((i) => i !== cover));
+  }
+  return out;
+}
+
+// original -> every other file of its stack, whatever the filters say
+export function originalPartners<T extends StackFile & { imgid: number }>(
+  groups: readonly StackGroup<T>[],
+): Map<number, T[]> {
+  return new Map(groups.map((g) => [g.original.imgid, [...g.finished, ...g.others]]));
+}
+
+// the files a stack's cover hides
+export function behindCover<T extends StackFile>(
+  groups: readonly StackGroup<T>[], passes: (i: T) => boolean, originalOnly = false,
+): Set<T> {
+  const out = new Set<T>();
+  for (const g of groups) {
+    const cover = coverOf(g, passes, originalOnly);
+    if (cover) for (const i of groupFiles(g)) if (i !== cover) out.add(i);
+  }
+  return out;
+}
+
+// Auto Cull stacks the local files behind the original
+export function cullStackPartners(images: ImageEntry[]): Map<number, ImageEntry[]> {
+  return originalPartners(stackGroups(images.filter((i) => !i.remote)));
+}
+
+// the stem a stacked file takes when its original is renamed to `stem`: its own
+// ending after the original's name stays, so it stays in the stack
+export function renamedStem(stem: string, originalName: string, filename: string): string {
+  const bare = (name: string) => name.replace(/\.[^.]+$/, "");
+  const from = bare(originalName), own = bare(filename);
+  return own.toLowerCase().startsWith(from.toLowerCase()) ? stem + own.slice(from.length) : stem;
+}
+
+const SUBFOLDERS_KEY = "immage.includeSubfolders";
+export function loadIncludeSubfolders(): boolean {
+  try { return settings.get(SUBFOLDERS_KEY) === "1"; } catch { return false; }
+}
+export function storeIncludeSubfolders(on: boolean) {
+  try { settings.set(SUBFOLDERS_KEY, on ? "1" : "0"); } catch { /* not kept */ }
+}
+
+// The local engine takes a square request and rounds it up to a mipmap.
+const JUSTIFIED_THUMB_SIZES = [450, 900, 1200, 1600];
+const MORFPHOTO_THUMB_SIZES = [800, 1600, 2400];
+const THUMB_SIZE = 240; // device pixels; the engine picks the next cached size up
+
+// an image as darktable's thumbnail pipe renders it, edits and all, at the
+// cached size next up from this one. given its entry, the thumbnail is also
+// kept on disk for fetchCachedThumb(). `background`: no one waits on it (off
+// screen, rendered ahead), so a photo it must import first waits behind the
+// imports the user waits on
+export async function fetchThumb(imgid: number, size: number, entry?: Pick<ImageEntry, "path" | "version">, proof = false,
+  foreground = false, preferSource = false, cameraPreview = false, editedPreview = false,
+  background = false): Promise<ImageBitmap> {
+  const buf = await commands.thumb(imgid, size, entry?.path ?? null, entry?.version ?? 0, proof, foreground, { preferSource, cameraPreview, editedPreview }, background);
+  const head = new DataView(buf, 0, 8);
+  const w = head.getUint32(0, true), h = head.getUint32(4, true);
+  return createImageBitmap(new ImageData(new Uint8ClampedArray(buf, 8), w, h));
+}
+
+// the thumbnail kept on disk for the file as it is now (its sidecar too),
+// without the engine; null when there is none
+export async function fetchCachedThumb(entry: ImageEntry, size: number, preferSource = false, cameraPreview = false, editedPreview = false): Promise<ImageBitmap | null> {
+  const buf = await commands.thumbCached(entry.path, entry.version ?? 0, size, preferSource, cameraPreview, editedPreview);
+  return buf.byteLength ? createImageBitmap(new Blob([buf], { type: "image/jpeg" })) : null;
+}
+
+// puts a preview in the disk cache without bringing its pixels to the page: nothing when one is there, else a
+// render at background priority, which waits behind every thumbnail someone is looking at (culling's read-ahead)
+export async function warmThumb(entry: ImageEntry, size: number, preferSource: boolean, cameraPreview: boolean, editedPreview: boolean): Promise<void> {
+  const hit = await commands.thumbCached(entry.path, entry.version ?? 0, size, preferSource, cameraPreview, editedPreview);
+  if (hit.byteLength) return;
+  await commands.thumb(entry.imgid, size, entry.path, entry.version ?? 0, false, false, { preferSource, cameraPreview, editedPreview, cacheOnly: true }, true);
+}
+
+// an unedited original in a morfPhoto folder: the server's thumbnail is
+// the one to show, and asking for it reads nothing on the share, where the
+// disk cache's check (fetchCachedThumb) looks at the file and the engine
+// reads it. edits and virtual copies are Immage's to render
+const serverThumb = (entry: Known) =>
+  !!entry.morfphotoPreview && !entry.edited && !entry.copy && (entry.version ?? 0) === 0;
+
+// Prefer the offline copy, then the server thumbnail or its on-demand cache.
+async function fetchMorfPhotoThumb(path: string, edge: number | null = null): Promise<ImageBitmap | null> {
+  try {
+    const jpeg = await commands.morfPhotoThumbnail(path, edge);
+    return jpeg.byteLength ? await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" })) : null;
+  } catch {
+    return null;
+  }
+}
+
+// the thumbnail last made of the file, found by its path alone, which on
+// a network share is quicker than looking at the file; it may be of the file
+// as it was, so it stands in until fetchCachedThumb() or the engine says
+async function fetchKnownThumb(key: string, size: number, morfphoto: boolean): Promise<ImageBitmap | null> {
+  const at = key.indexOf(":");
+  const buf = await commands.thumbKnown(key.slice(at + 1), Number(key.slice(0, at)), size, morfphoto);
+  return buf.byteLength ? createImageBitmap(new Blob([buf], { type: "image/jpeg" })) : null;
+}
+
+// the engine's thumbnail threads (main.c, _THUMB_THREADS), set in
+// Preferences > Performance: two unless set, as a render keeps most of the
+// cores; a network drive may do better with fewer reads at once.
+// thumb_threads keeps it for the engine's next start too
+export const THUMB_THREADS = [1, 2, 3, 4, 6, 8];
+export const THUMB_THREADS_DEFAULT = 2;
+const THUMB_THREADS_KEY = "immage.thumbThreads";
+export function loadThumbThreads(): number {
+  try {
+    const v = Number(settings.get(THUMB_THREADS_KEY));
+    return THUMB_THREADS.includes(v) ? v : THUMB_THREADS_DEFAULT;
+  } catch { return THUMB_THREADS_DEFAULT; }
+}
+export function storeThumbThreads(v: number) {
+  try { settings.set(THUMB_THREADS_KEY, String(v)); } catch { /* not kept */ }
+  commands.thumbThreads(v).catch(() => {});
+}
+
+// fetches thumbnails: those kept on disk (or morfPhoto's) first, several at a time, then
+// the rest from the engine, as many at a time as it has threads
+// (loadThumbThreads). the engine builds them
+// on threads of its own (main.c, _thumb_run), so they come in while a photo
+// is edited, and no render waits behind one. past `limit` bytes (the memory budget), those off screen
+// longest are let go, and come back from disk when scrolled to.
+// a known image's thumbnail goes by its knownKey() until the image has an
+// imgid, then stands in for it until checked (fetchKnownThumb)
+
+type Id = number | string;
+
+export class ThumbLoader {
+  private cache = new Map<Id, ImageBitmap>();
+  private bytes = 0;
+  // on screen now (show), and when each was last
+  private visible = new Set<Id>();
+  private visibleSizes = new Map<number, { size: number; pixels: number }>();
+  private attemptedSizes = new Map<number, number>();
+  private seen = new Map<Id, number>();
+  private clock = 0;
+  // asked for and not yet looked for on disk, and those the engine (or
+  // Immich) makes: looked for and missed, stale, remote or without an
+  // entry. sets keep the order asked and drop one in constant time; a
+  // 140,000-photo folder made array filters over the whole queue at every
+  // step quadratic. `urgent` are those asked for first, newest first, each
+  // still in one of the two; let go once in neither
+  private toDisk = new Set<Id>();
+  private toEngine = new Set<number>();
+  private urgent = new Set<Id>();
+  private running = false;
+  // engine thumbnails under way, and run() waiting for one to finish
+  private inFlight = 0;
+  private rendering = new Set<Id>();
+  private wake: (() => void) | null = null;
+  // edited images whose cached thumbnail is out of date; it stays on show
+  // until the fresh one is ready, so the filmstrip does not flicker
+  private stale = new Set<number>();
+  private refreshTimers = new Map<number, number>();
+  // known thumbnails standing in for these until the disk or the engine
+  // has one of the file as it is now
+  private unverified = new Set<number>();
+  // known thumbnails whose images have been read: theirs now go by imgid
+  private adopted = new Set<string>();
+  private knownServerThumbs = new Set<string>();
+  // the folder's thumbnails asked for since it opened, and those done
+  // (loaded, or found to have none), for the progress shown
+  private asked = new Set<number>();
+  private done = new Set<number>();
+  // looked for on disk already; a miss goes to the engine
+  private tried = new Set<Id>();
+  // a clear() while disk reads are out makes their results another folder's
+  private generation = 0;
+  // each filmstrip cell hears of its own thumbnail, so one landing redraws
+  // that cell rather than the window
+  private watchers = new Map<Id, Set<() => void>>();
+  private progressWatchers = new Set<() => void>();
+  // Ratios survive bitmap eviction so scrolling back does not perturb geometry.
+  private aspectRatios = new Map<Id, number>();
+  private aspectWatchers = new Set<(id: Id | null) => void>();
+
+  constructor(private entryOf: (imgid: number) => ImageEntry | undefined,
+              private limit: () => number,
+              private onFailed?: (imgid: number, error: unknown) => void) {}
+
+  get(imgid: Id) { return this.cache.get(imgid); }
+
+  // Reads only observed in-memory dimensions; this does not touch bitmap LRU.
+  aspectRatio(id: Id, fallback = 1) {
+    const ratio = this.aspectRatios.get(id);
+    return ratio ?? (Number.isFinite(fallback) && fallback > 0 ? fallback : 1);
+  }
+
+  // `null` means clear() discarded every known ratio.
+  watchAspects(on: (id: Id | null) => void) {
+    this.aspectWatchers.add(on);
+    return () => { this.aspectWatchers.delete(on); };
+  }
+
+  private aspectChanged(id: Id, ratio: number) {
+    const old = this.aspectRatios.get(id);
+    // Ignore sub-half-percent changes from thumbnail pixel rounding.
+    if (old !== undefined && Math.abs(old - ratio) <= Math.max(old, ratio) * 0.005) return;
+    this.aspectRatios.set(id, ratio);
+    this.aspectWatchers.forEach((on) => on(id));
+  }
+
+  // `on` is called when the image's thumbnail arrives or is let go
+  watch(imgid: Id, on: () => void) {
+    let set = this.watchers.get(imgid);
+    if (!set) this.watchers.set(imgid, set = new Set());
+    set.add(on);
+    return () => {
+      set.delete(on);
+      if (!set.size) this.watchers.delete(imgid);
+    };
+  }
+
+  // `on` is called as progress() moves
+  watchProgress(on: () => void) {
+    this.progressWatchers.add(on);
+    return () => { this.progressWatchers.delete(on); };
+  }
+
+  private changed(imgid: Id) {
+    this.watchers.get(imgid)?.forEach((on) => on());
+  }
+
+  private progressed() {
+    this.progressWatchers.forEach((on) => on());
+  }
+
+  requestKnown(images: Known[], syncedThumbnails = false) {
+    const ids = images.map(image => {
+      const id = knownKey(image);
+      if (syncedThumbnails && serverThumb(image)) this.knownServerThumbs.add(id);
+      return id;
+    });
+    this.request(ids);
+  }
+
+  // load these, in this order, after anything already asked for first
+  request(ids: Id[], first = false) {
+    const imageThumbnails = ids.filter(id => {
+      if (typeof id === "string") return fileKind(id) !== "VIDEO";
+      const entry = this.entryOf(id);
+      return !entry || !!entry.remote || !isVideo(entry);
+    });
+    for (const id of imageThumbnails) if (typeof id === "number") this.adopt(id);
+    const wanted = imageThumbnails.filter((id) => !this.rendering.has(id) &&
+      (!this.cache.has(id) || (typeof id === "number" && this.unverified.has(id))));
+    const queued: Id[] = [];
+    for (const id of wanted) {
+      if (typeof id === "number") this.asked.add(id);
+      // looked for on disk already: a known one has had its only chance,
+      // an image goes to the engine
+      if (this.toDisk.has(id) || (typeof id === "number" && this.toEngine.has(id))) { /* queued */ }
+      else if (!this.tried.has(id)) this.toDisk.add(id);
+      else if (typeof id === "number") this.toEngine.add(id);
+      else continue;
+      queued.push(id);
+    }
+    if (first && queued.length) this.hurry(queued);
+    if (wanted.length) this.progressed();
+    void this.run();
+  }
+
+  // these go before the rest of their stage, the first of them first
+  private hurry(ids: Id[]) {
+    const first = new Set(ids);
+    // those queued nowhere are done with
+    for (const id of this.urgent) if (this.toDisk.has(id) || (typeof id === "number" && this.toEngine.has(id))) first.add(id);
+    this.urgent = first;
+  }
+
+  // an image that needs the engine, before the others
+  private toEngineFirst(id: number) {
+    this.toDisk.delete(id);
+    this.toEngine.add(id);
+    this.hurry([id]);
+  }
+
+  // an image just read takes its known thumbnail, unchecked
+  private adopt(id: number) {
+    if (this.cache.has(id)) return;
+    const entry = this.entryOf(id);
+    if (!entry) return;
+    const key = knownKey(entry);
+    this.adopted.add(key);
+    this.visible.delete(key);
+    const ratio = this.aspectRatios.get(key);
+    if (ratio !== undefined) {
+      this.aspectRatios.delete(key);
+      this.aspectChanged(id, ratio);
+    }
+    const bitmap = this.cache.get(key);
+    if (!bitmap) return;
+    this.cache.delete(key);
+    this.cache.set(id, bitmap);
+    this.seen.set(id, this.seen.get(key) ?? 0);
+    this.unverified.add(id);
+    this.changed(id);
+  }
+
+  // these came on screen, or went off it
+  show(ids: Id[], on: boolean) {
+    for (const id of ids) {
+      if (on) {
+        this.visible.add(id);
+        this.seen.set(id, ++this.clock);
+      } else {
+        this.visible.delete(id);
+        if (typeof id === "number") this.visibleSizes.delete(id);
+      }
+    }
+  }
+
+  // Keep the standard thumbnail while a visible Justified tile upgrades.
+  requestDisplaySize(id: number, pixels: number) {
+    const entry = id > 0 ? this.entryOf(id) : undefined;
+    if (!entry || entry.remote || isVideo(entry) || !Number.isFinite(pixels)) return;
+    const server = serverThumb(entry);
+    if (pixels <= (server ? 400 : THUMB_SIZE)) {
+      this.visibleSizes.delete(id);
+      return;
+    }
+    const tiers = server ? MORFPHOTO_THUMB_SIZES : JUSTIFIED_THUMB_SIZES;
+    const size = tiers.find((tier) => tier >= pixels) ?? tiers[tiers.length - 1];
+    this.visibleSizes.set(id, { size, pixels });
+    if (this.queueUpgrade(id)) void this.run();
+  }
+
+  private upgradeSize(id: number) {
+    const target = this.visibleSizes.get(id);
+    const bitmap = this.cache.get(id);
+    return target && bitmap && Math.max(bitmap.width, bitmap.height) < target.pixels &&
+      (this.attemptedSizes.get(id) ?? 0) < target.size ? target.size : undefined;
+  }
+
+  private queueUpgrade(id: number) {
+    if (this.rendering.has(id) || this.toDisk.has(id) || this.unverified.has(id) ||
+        this.refreshTimers.has(id) || !this.upgradeSize(id)) return false;
+    this.toEngine.add(id);
+    return true;
+  }
+
+  // the image was edited: render a fresh thumbnail once edits have paused
+  // for a while, as each one is a full render on the shared engine
+  invalidate(imgid: number) {
+    window.clearTimeout(this.refreshTimers.get(imgid));
+    this.refreshTimers.set(imgid, window.setTimeout(() => {
+      this.refreshTimers.delete(imgid);
+      this.attemptedSizes.delete(imgid);
+      this.stale.add(imgid);
+      this.toEngineFirst(imgid);
+      void this.run();
+    }, 2000));
+  }
+
+  // how many of the folder's thumbnails are ready, of how many
+  progress() { return { done: this.done.size, total: this.asked.size }; }
+
+  // an edit's refresh is waiting or under way, or an engine render is: until
+  // that render, the photo's cache names still go by the folder's listing,
+  // from before the edit (cache.rs `refresh`)
+  refreshing() { return this.refreshTimers.size > 0 || this.stale.size > 0 || this.rendering.size > 0; }
+  // the same for one photo: its edit's refresh is waiting or under way
+  refreshPending(imgid: number) { return this.refreshTimers.has(imgid) || this.stale.has(imgid) || this.rendering.has(imgid); }
+
+  clear() {
+    this.generation++;
+    this.tried.clear();
+    this.asked.clear();
+    this.done.clear();
+    this.cache.forEach((b) => b.close());
+    this.cache.clear();
+    this.aspectRatios.clear();
+    this.aspectWatchers.forEach((on) => on(null));
+    this.bytes = 0;
+    this.visible.clear();
+    this.visibleSizes.clear();
+    this.attemptedSizes.clear();
+    this.seen.clear();
+    this.toDisk.clear();
+    this.toEngine.clear();
+    this.urgent.clear();
+    this.stale.clear();
+    this.unverified.clear();
+    this.adopted.clear();
+    this.knownServerThumbs.clear();
+    this.refreshTimers.forEach((t) => window.clearTimeout(t));
+    this.refreshTimers.clear();
+    [...this.watchers.keys()].forEach((id) => this.changed(id));
+    this.progressed();
+  }
+
+  // up to eight from `from` still to be looked for on disk, with their
+  // entries (none for a known thumbnail). each one looked at leaves
+  // toDisk: for the disk, for the engine, or done with
+  private nextOnDisk(from: Iterable<Id>): [Id, ImageEntry | null][] {
+    const out: [Id, ImageEntry | null][] = [];
+    for (const id of from) {
+      if (out.length === 8) break;
+      if (!this.toDisk.delete(id)) {
+        // an urgent one done with, or for the engine
+        if (from === this.urgent && !(typeof id === "number" && this.toEngine.has(id))) this.urgent.delete(id);
+        continue;
+      }
+      if (typeof id === "string") {
+        // a known one has the disk or nothing
+        if (this.tried.has(id) || this.cache.has(id) || this.adopted.has(id)) continue;
+        this.tried.add(id);
+        out.push([id, null]);
+        continue;
+      }
+      if (this.cache.has(id) && !this.unverified.has(id) && !this.stale.has(id)) continue;
+      if (id < 0 || this.tried.has(id) || this.stale.has(id)) { this.toEngine.add(id); continue; }
+      this.tried.add(id);
+      const entry = this.entryOf(id);
+      if (entry) out.push([id, entry]);
+      else this.toEngine.add(id);
+    }
+    return out;
+  }
+
+  // the first of `ids` in `set`, letting go of urgent ones queued nowhere
+  private firstIn<T extends Id>(ids: Iterable<Id>, set: Set<T>, prune = false): T | undefined {
+    for (const id of ids) {
+      if (set.has(id as T) && !this.rendering.has(id)) return id as T;
+      if (prune && !this.toDisk.has(id) && !(typeof id === "number" && this.toEngine.has(id))) this.urgent.delete(id);
+    }
+    return undefined;
+  }
+
+  private keep(id: Id, bitmap: ImageBitmap) {
+    const old = this.cache.get(id);
+    if (old) this.bytes -= old.width * old.height * 4;
+    this.cache.set(id, bitmap);
+    const ratio = bitmapAspectRatio(bitmap);
+    if (ratio !== undefined) this.aspectChanged(id, ratio);
+    if (old && old !== bitmap) old.close();
+    this.bytes += bitmap.width * bitmap.height * 4;
+    if (typeof id === "number" && this.asked.has(id)) this.done.add(id);
+    this.changed(id);
+    this.trim();
+  }
+
+  // the computer is short of memory: every bitmap off screen goes, whatever
+  // the limit; those on screen stay. they come back from disk when scrolled to
+  release() {
+    this.trim(0);
+  }
+
+  // over the limit, down to 90% of it, so a folder being read does not
+  // sort the cache for every thumbnail; never one on screen
+  private trim(limit = this.limit()) {
+    if (this.bytes <= limit && limit > 0) return;
+    const gone = [...this.cache.keys()].filter((id) => !this.visible.has(id))
+      .sort((a, b) => (this.seen.get(a) ?? 0) - (this.seen.get(b) ?? 0));
+    for (const id of gone) {
+      if (this.bytes <= limit * 0.9) break;
+      const b = this.cache.get(id)!;
+      this.bytes -= b.width * b.height * 4;
+      this.cache.delete(id);
+      // its pixels go now rather than at the next garbage collection, which
+      // the small script heap gives WebKit little reason to run. a closed
+      // bitmap measures 0 x 0, which the canvases that draw them skip
+      b.close();
+      // read from disk again when it is next asked for
+      this.tried.delete(id);
+      if (typeof id === "number") this.attemptedSizes.delete(id);
+      this.changed(id);
+    }
+  }
+
+  private async run() {
+    if (this.running) return;
+    this.running = true;
+    try {
+      while (this.toDisk.size || this.toEngine.size) {
+        // Re-evaluate visibility after every await. Visible cache misses render
+        // before checking the rest of the folder's disk cache: on screen, the
+        // disk then the engine; then the disk, then the engine, those asked
+        // for first before the rest
+        let disk = this.nextOnDisk(this.visible);
+        let id = disk.length ? undefined : this.firstIn(this.visible, this.toEngine);
+        if (!disk.length && id === undefined) {
+          disk = this.nextOnDisk(this.urgent);
+          if (!disk.length) disk = this.nextOnDisk(this.toDisk);
+        }
+        if (disk.length) {
+          const generation = this.generation;
+          const got = await Promise.all(disk.map(async ([id, entry]) => {
+            try {
+              if (entry) {
+                return serverThumb(entry)
+                  ? await fetchMorfPhotoThumb(entry.path) ?? await fetchKnownThumb(knownKey(entry), THUMB_SIZE, false)
+                  : await fetchCachedThumb(entry, THUMB_SIZE);
+              }
+              const key = id as string;
+              return await fetchKnownThumb(key, THUMB_SIZE, this.knownServerThumbs.has(key));
+            } catch {
+              return null;
+            }
+          }));
+          if (generation !== this.generation) continue;
+          let any = false;
+          disk.forEach(([id], k) => {
+            const bitmap = got[k];
+            // a known thumbnail is the disk's or none; the engine has no imgid for it
+            if (typeof id === "string") {
+              // its image was read meanwhile, and has it from the disk or the engine
+              if (!bitmap || this.adopted.has(id)) return;
+            } else {
+              // none on disk, or an edit while it was read wants a fresh render
+              if (!bitmap || this.stale.has(id)) { bitmap?.close(); this.toEngine.add(id); return; }
+              this.unverified.delete(id);
+            }
+            this.keep(id, bitmap);
+            if (typeof id === "number") this.queueUpgrade(id);
+            any = true;
+          });
+          if (any) this.progressed();
+          continue;
+        }
+        if (this.inFlight >= loadThumbThreads()) {
+          await new Promise<void>((r) => { this.wake = r; });
+          continue;
+        }
+        id ??= this.firstIn(this.urgent, this.toEngine, true) ?? this.firstIn(this.toEngine, this.toEngine);
+        if (id === undefined) {
+          if (this.toEngine.size) await new Promise<void>((r) => { this.wake = r; });
+          continue;
+        }
+        this.toEngine.delete(id);
+        const refresh = this.stale.has(id) || this.unverified.has(id);
+        const size = this.upgradeSize(id);
+        if (this.cache.has(id) && !refresh && !size) continue;
+        this.stale.delete(id);
+        this.unverified.delete(id);
+        this.inFlight++;
+        this.rendering.add(id);
+        const work = size && !refresh
+          ? this.fetchUpgrade(id, size)
+          : this.fetch(id, !this.visible.has(id), size);
+        void work.finally(() => {
+          this.rendering.delete(id);
+          const queued = !this.stale.has(id) && this.queueUpgrade(id);
+          this.inFlight--;
+          const wake = this.wake;
+          this.wake = null;
+          wake?.();
+          if (queued) void this.run();
+        });
+      }
+      // nothing is queued, so no urgent one is: those served on screen are
+      // otherwise left in it
+      this.urgent.clear();
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async fetchUpgrade(id: number, size: number) {
+    const entry = this.entryOf(id);
+    if (!entry) return;
+    const generation = this.generation;
+    this.attemptedSizes.set(id, size);
+    const stillCurrent = () => generation === this.generation && !this.stale.has(id) && !this.refreshTimers.has(id);
+    try {
+      let bitmap: ImageBitmap | null;
+      if (serverThumb(entry)) {
+        bitmap = await fetchMorfPhotoThumb(entry.path, size);
+      } else {
+        bitmap = await fetchCachedThumb(entry, size).catch(() => null);
+        if (!bitmap && stillCurrent()) {
+          if (!this.visibleSizes.has(id)) {
+            this.attemptedSizes.delete(id);
+            return;
+          }
+          bitmap = await fetchThumb(id, size, entry);
+        }
+      }
+      if (!bitmap) return;
+      const old = this.cache.get(id);
+      if (stillCurrent() && (!old || Math.max(bitmap.width, bitmap.height) > Math.max(old.width, old.height))) {
+        this.keep(id, bitmap);
+      } else {
+        bitmap.close();
+      }
+    } catch {
+      // The standard thumbnail is already visible.
+    }
+  }
+
+  // morfPhoto had none for a server row (nextOnDisk asked it), so the
+  // engine renders it as any other.
+  private async fetch(id: number, background: boolean, size?: number) {
+    const generation = this.generation;
+    try {
+      // below zero, an Immich result: the server's own thumbnail
+      const entry = id >= 0 ? this.entryOf(id) : undefined;
+      const localSize = size && entry && !serverThumb(entry) ? size : THUMB_SIZE;
+      const bitmap = id < 0 ? await fetchImmichThumb(id) :
+        await fetchThumb(id, localSize, entry, false, false, false, false, false, background);
+      if (generation === this.generation) this.keep(id, bitmap);
+      else bitmap.close();
+    } catch (e) {
+      if (generation !== this.generation) return;
+      // refused as background work (its share is slow, engine.rs `busy`)
+      // but on screen by now: asked again, as one the user waits on
+      if (background && this.visible.has(id)) {
+        this.toEngineFirst(id);
+        // once this fetch's own cleanup in run() has let it go
+        window.setTimeout(() => void this.run(), 0);
+        return;
+      }
+      // an image without a thumbnail keeps its placeholder
+      this.onFailed?.(id, e);
+      if (this.asked.has(id)) this.done.add(id);
+    }
+    this.progressed();
+  }
+}

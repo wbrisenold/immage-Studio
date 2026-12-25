@@ -1,0 +1,136 @@
+[package]
+name = "immage"
+version = "0.53.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+default-run = "immage"
+
+[[bin]]
+name = "immage"
+path = "src/main.rs"
+
+# Windows only: the app there has no console, so this small program runs its
+# command line in one (tauri.windows.conf.json turns the feature on)
+[[bin]]
+name = "immage-cli"
+path = "src/bin/immage-cli.rs"
+required-features = ["console-cli"]
+
+[features]
+console-cli = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+# the in-app update check and install (updates.ts), and the relaunch after it.
+# without its zip feature, which only unpacks Tauri v1's .zip and .tar.gz
+# update bundles: createUpdaterArtifacts makes plain installers and AppImages,
+# and the zip crate it would bring in has open RustSec advisories
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
+tauri-plugin-process = "2"
+# the desktop notification when an Auto Cull ends in the background (cullNotify.ts)
+tauri-plugin-notification = "2"
+# the main window's size, position and maximized state, kept across launches
+tauri-plugin-window-state = "2"
+# the SD card importer, cloned into the repo's immporter/ (app/scripts/fetch_immporter.sh)
+tauri-plugin-immporter = { path = "../../immporter/src-tauri/plugin" }
+# exports uploaded to Immich (immich_upload.rs); the same version the importer uses
+reqwest = { version = "0.13", features = ["blocking", "json", "multipart", "query"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+# capture times with the local offset Immich requires (already in the tree, via the importer)
+chrono = "0.4"
+# model download checksums (already in the tree, via tauri)
+sha2 = "0.10"
+# Immich's checksum of an original, to verify a download into a folder
+# (move_cmds.rs; already in the tree)
+sha1 = "0.11"
+# deleted photos go to the system's Trash / Recycle Bin
+trash = "5"
+# the thumbnail cache (cache.rs): JPEG encoding, and the disk's free space;
+# the versions the importer uses (already in the tree)
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff"] }
+tiff = { version = "0.11.3", default-features = false }
+sysinfo = "0.39.6"
+# the command line runs the page's preset code (cli_js.rs)
+rquickjs = { version = "0.15", features = ["array-buffer"] }
+# the support bundle scrubber (scrub.rs); already in the tree via other crates
+regex = "1"
+# Tauri's async runtime, built with more workers than cores (async_workers
+# in main.rs); the version Tauri itself uses (already in the tree)
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+serde = { version = "1", features = ["derive"] }
+# typed commands: tauri-specta generates src/bindings.ts from the Rust
+# signatures (bindings.rs). release candidates, so pinned exactly
+tauri-specta = { version = "=2.0.0-rc.28", features = ["derive", "typescript"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_json"] }
+specta-typescript = "=0.0.15"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rusqlite = { version = "0.41.1", features = ["functions"] }
+# unique names for partial downloads, staged files and the video transport (clip_models.rs, video_transport.rs)
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2"] }
+# the zip crate leaves flate2's backend to the caller; the pure-Rust one, already in the tree
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+tempfile = "3"
+httparse = "1"
+quick-xml = "0.42"
+drag = "2.1.1"
+
+# the main dispatch queue, to act after tao's own work there (preview_fullscreen;
+# already in the tree, via tao)
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+# NSWorkspace, to tell a package (Photos Library, .lrlibrary) from a folder as
+# Finder does (already in the tree, via tao)
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+
+# statfs, for the drive a library folder is on (volumes.rs; already in the tree)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# the screen's real scale on Wayland, which GTK 3 rounds up to a whole one
+# (scale.rs)
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+# the webview's GTK events, for the touchpad pinch (pinch.rs); the version
+# tauri uses (already in the tree)
+gtk = "0.19"
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+# OM PTP over USB; Windows requires WinUSB, macOS uses ImageCaptureCore.
+nusb = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libloading = "0.9"
+
+# WebView2's shared buffers, for frames (main.rs, shared_frame); the versions
+# wry uses (already in the tree, via tauri)
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+# the assistant link's named pipe (assistant_link/windows.rs): pipes, overlapped I/O,
+# events, and the current user's security descriptor
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[dev-dependencies]
+mockito = "1.7.2"
+
+# the importer's decoding and hashing crawl unoptimized; keep dependencies fast in dev
+[profile.dev.package."*"]
+opt-level = 3
+
+# drag 2.1.1, the newest release, needs gtk 0.18; Tauri 2.13 is on gtk 0.19
+# and only one gtk-sys may link gtk-3. vendor/drag is 2.1.1 with its Linux
+# gtk, gdk and gdkx11 requirements at 0.19 and glib's ObjectExt imported from
+# glib::object. Drop it once a drag release supports gtk 0.19.
+[patch.crates-io]
+drag = { path = "vendor/drag" }

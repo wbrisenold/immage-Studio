@@ -1,0 +1,112 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Immage",
+  "version": "0.53.0",
+  "identifier": "app.immage",
+  "build": {
+    "devUrl": "http://localhost:1430",
+    "frontendDist": "../dist",
+    "beforeDevCommand": "node scripts/notices.mjs && npm run dev",
+    "beforeBuildCommand": "node scripts/notices.mjs && npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Immage",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "acceptFirstMouse": true,
+        "visible": false
+      },
+      {
+        "label": "splash",
+        "url": "splash.html",
+        "title": "Immage",
+        "width": 640,
+        "height": 427,
+        "minWidth": 640,
+        "minHeight": 427,
+        "maxWidth": 640,
+        "maxHeight": 427,
+        "center": true,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "img-src": ["'self'", "blob:", "data:", "thumb:", "media:", "http://thumb.localhost", "http://media.localhost"],
+        "media-src": ["'self'", "blob:", "media:", "http://media.localhost", "http://127.0.0.1:*"],
+        "font-src": ["'self'", "data:"],
+        "connect-src": ["ipc:", "http://ipc.localhost"],
+        "worker-src": ["'self'", "blob:"],
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "frame-src": "'none'",
+        "form-action": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'self'",
+        "script-src": ["'self'", "'unsafe-inline'"],
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "img-src": ["'self'", "blob:", "data:", "thumb:", "media:", "http://thumb.localhost", "http://media.localhost"],
+        "media-src": ["'self'", "blob:", "media:", "http://media.localhost", "http://127.0.0.1:*"],
+        "font-src": ["'self'", "data:"],
+        "connect-src": ["ipc:", "http://ipc.localhost", "http://localhost:1430", "ws://localhost:1430"],
+        "worker-src": ["'self'", "blob:"],
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "frame-src": "'none'",
+        "form-action": "'none'"
+      },
+      "freezePrototype": true
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "resources/darktable/": "darktable/",
+      "resources/notices.txt": "notices.txt",
+      "icons/128x128.png": "icon.png",
+      "../looks/": "looks/",
+      "../sample/": "sample/",
+      "../../LICENSE": "LICENSE"
+    },
+    "license": "GPL-3.0-or-later",
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "15.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBCMUE3MTkwRjJGODRDQTQKUldTa1RQanlrSEVhQ3dUWXY5V1FCYTVRZDdpWi9vTXBwNUZLOWppQ2c4QytML3I4RUlxT0x1SmsK",
+      "endpoints": [
+        "https://github.com/Rhettus/immage/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

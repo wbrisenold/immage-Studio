@@ -18,7 +18,7 @@ fail() {
 copy_template() {
   local target=$1
   mkdir -p "$target"
-  (cd "$root" && tar --exclude=.git --exclude=docs/automation/state.md --exclude=evals/results -cf - .) |
+  (cd "$root" && tar -X "$root/scripts/template-excludes" -cf - .) |
     (cd "$target" && tar -xf -)
   cd "$target" || exit 1
   git init -q

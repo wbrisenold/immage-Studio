@@ -18,6 +18,10 @@ report() {
     printf '  %-12s %s\n' "$p" "$(du -sh "$p" | awk '{print $1}')"
   done
   printf '\nReclaimable now: %s MB\n' "$((total / 1024))"
+  if [ -d immage-Studio-main/app/src-tauri/target ]; then
+    printf '\nImmage (separate opt-in cleanup: ./bin/tpl clean --stale):\n'
+    python3 scripts/immage-space.py report
+  fi
   printf '\nContext Mode evidence (optional, outside this repository):\n'
   printf '  kept on purpose; clear one project with ctx_purge, never with this script\n'
   printf 'Nothing was deleted.\n'

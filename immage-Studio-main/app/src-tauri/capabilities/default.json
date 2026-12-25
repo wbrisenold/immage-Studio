@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "the main window: core APIs, dragging the window by its title strip, naming the folder or photo in its title, flashing it and notifying when an Auto Cull ends in the background, the folder picker (no save dialog: Rust opens those), the importer, and checking for, installing and relaunching into an update",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-request-user-attention",
+    "core:window:allow-set-title",
+    "notification:allow-notify",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "dialog:allow-message",
+    "dialog:allow-open",
+    "opener:default",
+    "opener:allow-reveal-item-in-dir",
+    "immporter:default",
+    "updater:default",
+    "process:allow-restart"
+  ]
+}

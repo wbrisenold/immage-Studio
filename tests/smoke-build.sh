@@ -10,7 +10,7 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-tar -C "$root" --exclude=.git -cf - . | tar -C "$tmp" -xf -
+tar -C "$root" -X "$root/scripts/template-excludes" -cf - . | tar -C "$tmp" -xf -
 cd "$tmp" || exit 1
 git init -q
 

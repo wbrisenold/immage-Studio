@@ -1,0 +1,309 @@
+# Library
+
+Browse folders in the grid or filmstrip, rate, label, keyword, edit, and organize photos. Immage does not copy files when added. Ratings, labels, and keywords save in XMP sidecars. The optional [Library Index](library-index.md) keeps folder data browsable offline.
+
+- **Start with:** [Folders](#folders) to add locations, [Find](#find) to search, or [Moving and copying photos](#moving-and-copying-photos) to organize.
+- **Saved filters:** Remember searches and filters.
+- **Remote:** Connect [Immich](immich.md) for online collections.
+
+<a id="videos"></a>
+## Work with videos
+
+- **Supported formats:** MOV, MP4, M4V, MTS, M2TS, AVI, WebM, and MKV. Playback depends on system decoders or bundled Linux AppImage GStreamer plugins.
+- **Linux NVIDIA/X11:** Install system GStreamer base, good, and libav plugins (`gst-plugins-base`, `gst-plugins-good`, `gst-libav`) for playback and preview rendering. Without good plugins, videos list and filter but do not play. Restart after installing.
+- **Interactions:** Hover for a muted loop, single-click to select, double-click for Culling Preview. Ratings, rejection, labels, Pick, and keywords work like photos, saved in `<filename>.<ext>.xmp` (or local catalog for remote/read-only folders).
+
+<a id="folders"></a>
+## Add and browse folders
+
+- **Add:** Click **+ Add folder…** in the **Folders** card or drag folders into Immage. **Include subfolders** is off by default. Use refresh for external changes.
+- **Folder menu:** Right-click for **New Folder…**, **Show in Finder** (Explorer on Windows, file manager on Linux), **Add to Library Index…** ([Library Index](library-index.md)), or **Remove from List**.
+- **Network shares:** Mapped to Immich or Immage Accelerator. Without Accelerator, disconnected shares are unbrowsable. With Accelerator, synced offline thumbnails appear.
+- **Performance:** Slow shares prioritize your active photo or edits; background reads yield to editing.
+- **State:** Remembers open folder, position, and last photo between launches.
+
+![The Folders card with one folder added and Include subfolders off](images/library-folders.png)
+<!-- screenshot: Library panel, Folders card open, Include subfolders off, one folder added -->
+
+### Experimental tethering
+
+See [Tethering](tethering.md) for camera pairing, live view, capture review, shooting sessions, film scanning, and folder watch.
+
+<a id="cached-folder-metadata"></a>
+### Folder details kept between visits
+
+- Keeps rebuildable local cache of metadata, ratings, labels, keywords, and camera details.
+- **Preferences > Performance > Local photo cache:** Manage cache, pause checks, clear/rebuild. Background Smart search uses **Preferences > General > Smart search (CLIP)**.
+- **Find:** Searches local metadata without servers. Smart search uses Accelerator, Immich, then local CLIP. **Show more like this** excludes the source photo and virtual copies.
+
+<a id="thumbnail-previews"></a>
+### View photo previews
+
+Uses embedded JPEG/TIFF previews in grid/filmstrip. Unsupported RAWs fall back to smaller embedded previews (softer, uneditable). Edited photos require rendered thumbnails.
+
+<a id="metadata-reads-and-library-workers"></a>
+### Metadata and worker settings
+
+**Preferences > Performance > Memory > Library workers** sets concurrent metadata reads, thumbnails, and transfers (default 2). Unanswered photos timeout at 30 seconds.
+
+## Moving and copying photos
+
+- **Move/Copy:** Drag thumbnails onto a **Folders** entry (hold Alt to copy). Or use **Photo > Move to Folder…** / **Photo > Copy to Folder…** (or right-click menu).
+- **Confirmation dialog:** Summarizes counts, destination, free space, and conflicts. Sort into subfolders using date, camera, lens, rating, or text. Stacked RAW+JPEG/HEIF/ORI companions travel together with XMP/mask sidecars.
+- **Transfers:** Same-drive moves rename files; cross-drive copies verify before removing originals. Use progress bar and **Stop** to manage.
+
+### Troubleshooting macOS SMB transfers
+
+Reproduce SMB transfer errors via Terminal:
+
+```sh
+/Applications/Immage.app/Contents/MacOS/immage 2>&1 | tee "$TMPDIR/immage-transfer.log"
+```
+
+Include the `immage transfer:` line when reporting.
+
+## Dragging photos into other applications
+
+Drag thumbnails out to chat, email, etc., to share original files (not edits). Export edited results first. Server photos and videos cannot be dragged out.
+
+## Moving and copying folders
+
+Drag folders in **Folders** (hold Alt to copy). Merges matching folder names; choose **Skip** or **Overwrite** for conflicts. Copies verify before removing originals.
+
+<a id="the-filmstrip-and-the-grid"></a>
+## Browse photos in the grid and filmstrip
+
+- **Layouts:** Switch between **Grid** (fixed size) and **Justified** (adaptive rows preserving proportions) using the right-hand Library panel header. Remembers choice across restarts (Grid default).
+- **Navigation:** Returns to exact scroll position or open photo on relaunch. Thumbnail-size slider (or trackpad pinch / ⌘-scroll / ⌘=/⌘-) adjusts preview size.
+- **Thumbnails & Caches:** Justified loads sharper thumbnails on scroll (panoramas, high-DPI). View cache breakdown in **Preferences → Performance → Cache**.
+- **Filmstrip:** Orders photos by capture time (or file modification time if dateless). Shows file name, type, edit badge, rating, labels, and reject button.
+
+![Grid view with ratings and labels showing](images/library-grid.png)
+<!-- screenshot: Grid view of a folder, some photos rated, one rejected, one with a label -->
+
+<a id="selecting-photos"></a>
+## Select photos
+
+- **Click:** Open photo.
+- **⌘-click:** Add/remove from selection without opening.
+- **⇧-click:** Select range.
+- **⌘A:** Select all filtered photos.
+- **← / →:** Step through photos. Actions apply to the full selection.
+
+## Apply an editing preset to selected photos
+
+1. [Select photos in the grid](#select-photos).
+2. Expand **Editing Presets** in the left panel and choose a preset.
+3. Select **Review and apply…**, check counts/adjustments, and select **Apply preset**. (Undoes as one action).
+
+<a id="picks"></a>
+## Mark picks
+
+Press **P** or right-click to **Pick** / **Clear pick**. Filters via **Find → Rating & flags → Picked**. Uses exact XMP keyword `Pick`.
+
+<a id="rating-rejecting-and-labels"></a>
+## Rate, reject, and label photos
+
+- **Keys:** 1–5 (rate), 0 (clear), X (reject/un-reject), 6–9 (color labels).
+- **Mark control:** Click bottom bar or thumbnail overlay to assign stars, labels, Pick, and Reject. Rating clears rejection; Pick and rating stay independent. While you edit, the bottom bar marks the open photo, even when a filter hides it. If the open photo is one of several selected photos, the bottom bar marks all of them.
+- **Focus:** Press **F6** in grid to focus tile marking controls; **Shift+F6** focuses **Mark**.
+
+<a id="find"></a>
+## Find photos
+
+- **Scope:** Search words via **Smart** or filenames via **Filename**. Set **Search in** to **This folder**, **All folders**, **Immich**, or **Both**.
+- **Filters:** Grouped under **Photo**, **Camera**, **When & where**, and **Immich**. Live updates.
+- **Saved filters:** Name searches via **Save filter…**. Access via sidebar **Collections** or Alt+1 to Alt+9.
+
+### Search and filters
+
+Filters reflect search scope and active filters. Local metadata changes update results instantly.
+
+### Filter by a range
+
+Show photos between two values, such as 20 to 30 megapixels or ISO 100 to 400.
+
+1. Open **Image dimensions** in Find for **Megapixels**. Open **Exposure** and select **ISO**, **Aperture** or **Shutter speed** for those settings.
+2. Drag the left handle of the slider to the smallest value and the right handle to the largest. The row reads, for example, **20 – 30 MP**.
+3. To set an exact value, type it in the box under either end and press Enter. Type a shutter speed as your camera shows it, such as 1/250.
+
+To pick single values instead, open **Exact values** under the slider and tick them. A range clears that setting's ticks, and a tick clears its range.
+
+- A handle at the end of the slider leaves that side open. Double-click a handle to open its side.
+- With a handle selected, the arrow keys move to the next value your photos have. Home and End move to the ends.
+- While a range is set, photos without a recorded value are hidden.
+
+### Filter by focal length
+
+Show photos taken within a range of focal lengths.
+
+1. Open **Focal length** in Find, under **Camera**.
+2. Drag the handles of the slider, or type the lengths in the boxes under it.
+
+**35 mm equivalent** is on by default: a 23 mm lens on a camera with a smaller sensor counts as about 35 mm, so you can compare cameras. A photo whose camera recorded no equivalent counts with its real length. Turn the box off to filter by the length on the lens. You can then tick single lengths under **Exact values**.
+
+### Where Find appears
+
+Located in right-hand **Library** panel in Grid view.
+
+![The Find card in the grid, with two filters on and the ISO range open under Exposure](images/library-find.png)
+
+### Saved filters
+
+Named searches accessible via sidebar or shortcuts. Right-click for rename, update, reorder, or delete.
+
+<a id="rawjpeg-pairs"></a>
+## Browse RAW, JPEG and DNG versions as one photo
+
+A stack keeps a RAW photo, its camera JPEG or HEIF, and the DNG made by **AI Denoise** or generative removal together. For Bayer RAWs, both tools update the same enhanced DNG.
+
+- Turn on **Stack RAW, JPEG and DNG versions as one photo** in **Preferences › General**.
+- The top photo of a stack is the finished DNG when there is one. The grid shows it, opens it and exports it. If your filters hide every DNG, the RAW is on top.
+- To get back to the RAW or the JPEG, click the format badge (`DNG+ARW ▸`) and expand the stack. Click the badge again to collapse the stack.
+- A rating, color label, reject or delete on a collapsed stack changes every file in the stack. In an expanded stack, it changes only the files you select.
+- Batch **AI Denoise**, DxO PureRAW and HDR merge use the camera's RAW from a collapsed stack, even when a DNG is on top. **AI Denoise** in the editor uses the photo that is open.
+- **Auto Cull** compares the camera's RAW photos.
+- Use the bottom toolbar button to stack or unstack all photos in the view.
+
+<a id="virtual-copies"></a>
+## Create virtual copies
+
+Press ⌘' or right-click **Create Virtual Copy**. Has its own sidecar. Remove via right-click **Remove Virtual Copy** (sidecar moves to Trash).
+
+<a id="generated-photos"></a>
+## Work with generated photos
+
+Generated photos open automatically (HDR, panoramas). Turn off **Open generated photos** in **Preferences › General › Workspace** to keep current view and use notification **Open**.
+
+## HDR Merge
+
+- Select bracketed RAWs, press ⌃H or right-click **HDR Merge…**. Enable **Auto Align** for handheld shots.
+- Merges to a compressed 16-bit float DNG (`<name>-hdr.dng`) in the background. Opens with new-photo defaults.
+
+## Panorama Merge
+
+- Select overlapping photos, press ⌃M or right-click **Panorama Merge…**.
+- **Projections:** **Auto**, **Spherical**, **Cylindrical**, **Perspective**. Toggle **Auto Crop**.
+- Stitches via OpenCV in background to linear DNG (`<name>-pano.dng`). Matches exposure, color, and vignetting.
+
+<a id="deleting-rejected-photos"></a>
+## Delete rejected photos
+
+Select rejected photos (or filter rejects and press ⌘A), right-click **Delete Rejected Photo…**. Moves to Trash with sidecars (permanent on network drives without Trash).
+
+<a id="the-right-click-menu"></a>
+## Find photo actions in the right-click menu
+
+Right-click a photo or selection for:
+- Rating, Color Label, Reject/Unreject, Keywords…
+- Edit In, Move/Copy to Folder, Create/Remove Virtual Copy
+- HDR/Panorama Merge, Adjust Capture Time, Transform (rotate/flip)
+- Reset Photo, Show in Library, Show in Finder, Import Parent Folder, Show in Immich, Delete Rejected Photo
+
+<a id="metadata"></a>
+## Read and change metadata
+
+The **Metadata** card shows File Name, Folder, Title, Caption, Copyright, Creator, ratings, labels, and camera EXIF.
+
+### Edit metadata for several photos
+
+1. Select local photos in grid, open **Metadata** card (**Editing N photos**).
+2. Edit text, lens, rating, color label, or location. Confirm in dialog or set **Don't ask again**.
+
+### Name a lens for JPEG export
+
+1. Select photos, enter name in **Lens** field on **Metadata** card.
+2. Export JPEG with **Camera and lens** enabled.
+
+<a id="adjust-capture-time"></a>
+### Adjust a photo’s capture time
+
+Select photos, choose **Adjust Capture Time…**, enter correct time for reference photo. Shifts all proportionally via XMP sidecars.
+
+<a id="location"></a>
+### Set a photo’s location
+
+Enter lat/long decimal degrees in the Metadata panel or use **Show map** (expand/collapse). Apply saves to XMP sidecar. Optional Geoapify API key in **Preferences › General › Map search** enables place-name search.
+
+<a id="keywords"></a>
+## Add keywords
+
+The **Keywording** card displays keywords. Add comma-separated keywords or hierarchies (`Places > Paris`). Remove via **×**. Recent keywords provide autocomplete suggestions.
+
+<a id="opening-a-photo-or-folder-from-another-program"></a>
+## Open a photo or folder from another app
+
+Hand paths via CLI:
+
+```sh
+open -a Immage /path/to/photo.arw     # macOS
+/path/to/Immage.AppImage /path/to/photo.arw     # Linux
+```
+
+Or drag and drop files/folders onto Immage.
+
+### Auto Cull
+
+Review blur and look-alikes in current folder. Proposes keepers and rejects for review.
+
+![Auto Cull's result on a burst of a bird, with the review bar over the grid, one photo marked Best and the others marked Keep or Reject](images/auto-cull.png)
+<!-- screenshot: Auto Cull run on a burst, the review bar over the grid with Start review, and the grid in Folder order with keep and reject badges -->
+
+#### Resume an unfinished cull
+
+Go back to a cull you have not applied yet, from any folder.
+
+1. Open the **Culling** card. **Unfinished culls** is at the top, newest first. The cull of the open folder is highlighted and comes first. To see more than four, select **Show all**. Select the **Unfinished culls** heading to fold the list. The cull of the open folder stays visible. The list also stays visible while you review a cull.
+2. Select the play button on a cull. Immage opens its folder and takes you to the first set you have not reviewed. If every set is reviewed, select **Apply** in the review bar to finish.
+
+A folder with an unfinished cull also shows a ring in the folder tree. The ring fills as you review sets.
+
+To remove a cull you no longer want, select its trash button, then **Discard cull**. Your photos and their flags do not change. If the review of that cull is open, the review closes. To see a cull's folder without the review, select the cull's name.
+
+A cull on a drive that is not connected waits until you connect the drive. A cull of photos selected from several folders cannot be resumed from this list, but you can discard it.
+
+#### Review the sets
+
+Check each set of look-alikes and confirm which photos to keep. Your photos do not change until you select **Apply**.
+
+![Two sets under To review, with Reviewed and No look-alikes below, and the cull listed under Unfinished culls in the Culling card](images/auto-cull-sets.png)
+<!-- screenshot: Auto Cull arranged By set, two sets to review, Culling card open with Unfinished culls -->
+
+1. In the review bar, open **More** and select **By set**. The grid starts at the first set in **To review**.
+2. Select a set card to open its photos. Change a photo to keep or reject if you need to.
+3. Select **Confirm, next set**. The set moves to **Reviewed**, and the next set opens.
+4. At the end of **To review**, check the photos in **Blurry, not in a set** and **Closed eyes, not in a set**. Select **Mark reviewed** for each group.
+
+The grid has three sections. Select a heading to fold or open its section. In **Focus mode**, opening a section folds the other sections. To keep the other sections open, hold **Alt** (**⌥** on a Mac) and select the heading. The headings stay in view while you scroll.
+
+- **To review:** sets you have not confirmed, and rejected photos that are not in a set.
+- **Reviewed:** sets and groups you have confirmed. To send a set back, select the green dot on its card.
+- **No look-alikes:** sharp photos with nothing similar to compare. Auto Cull keeps them all.
+
+**Reviewed** and **No look-alikes** start folded. When you choose **Keep**, **Reject** or another filter in the review bar, all sections open. After you apply the cull, the sets are in one list.
+
+#### Merge look-alike sets
+
+Combine sets that show the same scene. Merging does not change your photo files.
+
+1. In the review, arrange the photos **By set**.
+2. Drag a set card onto another set card. The set that takes the drop is outlined.
+3. In the **Merge** window, check which photo is the best. The sharper of the two bests is already selected.
+4. Select **Merge**. The new set keeps the place of the earlier set and goes back to not reviewed. Other photos keep their keep or reject decision.
+
+To merge without the window next time, select **Don’t show this confirmation again** first. The sharper best then becomes the best. To see the window again, turn on **Confirm merging dragged sets** in **Preferences › General › Auto Cull**.
+
+To take back the merge, select **Undo** in the message or press ⌘Z (Ctrl+Z). Undo works backward, so it takes back later changes first.
+
+#### Change a whole set
+
+Right-click a set card, or select **…** on the open set. You can:
+
+- Compare the set, mark it reviewed, or send it back to review.
+- Keep or reject every frame, keep only the best, or set how many frames to keep.
+- Select every frame.
+- Merge the set with the previous set, the next set, or another set.
+- Dissolve the set. Its photos are then in no set, and keep their keep or reject decision. You can also drag the set onto **No look-alikes**.
+- Undo your changes to the set's photos. This does not separate merged sets.
+
+To change several sets together, ⌘-click (Ctrl-click) each set card, then right-click one of them or drag one of them. A merge of three or more sets always asks first. Press Esc to clear the selection.

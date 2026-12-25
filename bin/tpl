@@ -18,8 +18,19 @@ run() {
     return 0
   fi
   say "==> $label: $command"
+  case "$label" in build|build-clean|build-release) check_space ;; esac
   # shellcheck disable=SC2086
   bash -c "$command"
+  case "$label" in build|build-clean|build-release) check_space ;; esac
+}
+
+check_space() {
+  if [ -d immage-Studio-main ]; then python3 scripts/immage-space.py check; fi
+}
+
+check_disk() {
+  check_space
+  python3 tests/immage-space.py
 }
 
 usage() {
@@ -52,6 +63,9 @@ The one command interface. Project commands come from config/project.env.
   hooks          install the local pre-push guard
   ralph          run the bounded ticket queue; --all drains every ready ticket
   eval           run an agent eval scenario
+  disk           report Immage storage and stale incremental caches
+  check-disk     enforce disk limits and run storage regression tests
+  clean --stale  remove only stale Immage incremental caches
   clean          remove build artefacts only
   status         repository and environment status
   doctor         environment audit
@@ -126,7 +140,9 @@ case "$command" in
   lint)      run lint "${LINT_CMD:-}" ;;
   format)    run format "${FORMAT_CMD:-}" ;;
   typecheck) run typecheck "${TYPECHECK_CMD:-}" ;;
+  check-disk) check_disk ;;
   check)
+    check_disk
     run lint "${LINT_CMD:-}"
     run typecheck "${TYPECHECK_CMD:-}"
     run test "${TEST_CMD:-}"
@@ -152,7 +168,13 @@ case "$command" in
   eval)
     [ -x "$root/scripts/agent-eval.sh" ] || { say "eval: not installed in the core profile"; exit 2; }
     exec "$root/scripts/agent-eval.sh" "$@" ;;
-  clean)     exec "$root/scripts/cleanup.sh" --clean-artifacts ;;
+  disk)      exec python3 scripts/immage-space.py report ;;
+  clean)
+    case "$*" in
+      "") exec "$root/scripts/cleanup.sh" --clean-artifacts ;;
+      --stale) exec python3 scripts/immage-space.py clean ;;
+      *) say "usage: ./bin/tpl clean [--stale]"; exit 2 ;;
+    esac ;;
   status)    exec "$root/scripts/status.sh" ;;
   doctor)    exec "$root/scripts/doctor.sh" ;;
   help|-h|--help) usage ;;

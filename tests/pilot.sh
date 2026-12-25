@@ -32,7 +32,7 @@ run_in() {
 copy_from() {
   local src=$1 dest=$2
   mkdir -p "$dest"
-  (cd "$src" && tar --exclude=.git -cf - .) | tar -xf - -C "$dest"
+  (cd "$src" && tar -X "$root/scripts/template-excludes" -cf - .) | tar -xf - -C "$dest"
   rm -f "$dest/docs/automation/state.md"
   git -C "$dest" init -q
   git -C "$dest" add -A
