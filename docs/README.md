@@ -11,6 +11,7 @@ Start with the shortest page that answers your question.
 | Use agency-agents with Freebuff | [automation/agent-compatibility.md](automation/agent-compatibility.md#freebuff-and-claude-code-files) |
 | The workflow, phase by phase | [engineering/workflow.md](engineering/workflow.md) |
 | Agent instructions and routing | [agents/routing.md](agents/routing.md) |
+| Photo diagnostic scopes | [scopes.md](scopes.md) |
 | The Pilot: start, phase, resume | [agents/pilot.md](agents/pilot.md) |
 | Session and skill hooks | [agents/hooks.md](agents/hooks.md) |
 | Headless Wayland UI harness | [agents/wayland-harness.md](agents/wayland-harness.md) |
