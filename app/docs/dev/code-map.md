@@ -1,5 +1,9 @@
 # Code map
 
+- `src/portrait.ts` — portrait adjustments, landmark masks and path tracing.
+- `src/portraitModel.ts` — local MediaPipe inference using `public/portrait/`.
+- `verify/portrait.test.mjs` (project root) — mask geometry and slider tests.
+
 Immage is a RAW photo editor built on darktable, running as three processes:
 
 - **WebView (`app/src/`)**: React front end. Never touches files or darktable directly; calls typed `commands.x(...)` from `commands.ts` (generated bindings, never raw `invoke`).

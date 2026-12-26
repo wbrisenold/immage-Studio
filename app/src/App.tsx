@@ -13134,11 +13134,6 @@ export default function App() {
                 setShapeSel(0);
               }}
               onOpenRemove={() => showRight("heal", true)}
-              onOpenPortraits={() => {
-                showRight("masks", true);
-                setMaskTool("face");
-                setToolTarget("new");
-              }}
               onOpenPickBest={() => window.dispatchEvent(new CustomEvent("auto-cull-open", { detail: { preset: "both" } }))}
               onOpenHdr={() => {
                 const selected = imagesRef.current

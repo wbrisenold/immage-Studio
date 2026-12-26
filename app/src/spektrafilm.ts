@@ -95,6 +95,7 @@ export const DIFFUSION_FILTERS: [string, number][] = [["Black Pro-Mist", 0], ["G
 export const SF_FIELDS: SfField[] = [
   f("grade_color", "Film Color", 0, 100, 1, 0, "Blend the stock’s colors over Referent.", { unit: "%" }),
   f("grade_tone", "Film Tone", 0, 100, 1, 0, "Blend film brightness and contrast over AgX.", { unit: "%" }),
+  f("u4_amount", "U4 Gamut Compression", 0, 1, .01, 2, "Increase to compress highly saturated colors. Zero disables U4."),
   // the stocks: hashes, chosen from the pack's lists (FilmPanel.tsx)
   f("film_hash", "Film Stock", 0, 0xffffffff, 1, 0, "darktable: film stock"),
   f("paper_hash", "Print Paper", 0, 0xffffffff, 1, 0, "darktable: print paper"),

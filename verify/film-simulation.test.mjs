@@ -106,7 +106,7 @@ test("Referent Hue + AgX with independent Spektrafilm color and tone", { timeout
       return readFileSync(rgba);
     };
     const state = async () => (await request({ cmd: "get", modules: {
-      agx: ["base_primaries"], spektrafilm: ["grade_on", "grade_color", "grade_tone", "film_hash"]
+      agx: ["base_primaries"], spektrafilm: ["grade_on", "grade_color", "grade_tone", "u4_amount", "film_hash"]
     } })).modules;
     const base = await render(profileSelection(AGX_REFERENT));
     const color = await render({ sf_on: 1, sf_grain_on: 0, sf_film_hash: stockHash("kodak_portra_400") });
@@ -116,17 +116,22 @@ test("Referent Hue + AgX with independent Spektrafilm color and tone", { timeout
     assert.equal(m.spektrafilm.params.grade_on, 1);
     assert.equal(m.spektrafilm.params.grade_color, 100);
     assert.equal(m.spektrafilm.params.grade_tone, 0);
+    assert.equal(m.spektrafilm.params.u4_amount, 0);
+    assert.ok(!(await render({ sf_u4_amount: 1 })).equals(color));
+    assert.ok((await render({ sf_u4_amount: 0 })).equals(color));
     assert.ok(differs(color, base) > .5, "the stock changes colors");
     assert.ok((await render({ sf_grade_color: 0 })).equals(base), "0/0 gives the exact AgX base");
-    const graded = await render({ sf_grade_color: 72, sf_grade_tone: 40 });
+    const graded = await render({ sf_grade_color: 72, sf_grade_tone: 40, sf_u4_amount: .5 });
     assert.ok(differs(graded, color) > .5);
     const clip = makeClip(new Set(["film"]), s.values, undefined, []);
     assert.equal(clip.values.profile, AGX_REFERENT);
+    assert.equal(clip.values.sf_u4_amount, .5);
     await s.close();
     s = await reopen();
     assert.equal(s.values.profile, AGX_REFERENT);
     assert.equal(s.values.sf_grade_color, 72);
     assert.equal(s.values.sf_grade_tone, 40);
+    assert.equal(s.values.sf_u4_amount, .5);
     assert.ok((await state()).agx.enabled);
     const out = join(dir, "grade.tif");
     await request({ cmd: "export_hold", job: 309, imgids: [imgid] });

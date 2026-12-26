@@ -1,5 +1,14 @@
 # Architecture
 
+## Portrait retouching
+
+`CreativeToolsPanel.tsx` passes a session preview to `portraitModel.ts`,
+which loads MediaPipe and the face and segmentation models from
+`public/portrait/`. `portrait.ts` converts landmarks and skin probabilities
+into paths and maps slider values to local adjustments. The panel caches
+paths for the active photo and discards late results after a photo switch.
+`verify/portrait.test.mjs` checks geometry and adjustment recipes.
+
 How Immage's three processes fit together, in detail: the process
 boundary and its binary formats, the parts of App.tsx, every file's job,
 the engine's pipes and commands, how each operation moves through the

@@ -37,6 +37,7 @@ and Linux. **All builds are alpha; bugs are expected.**
   Try [AgX · Referent Hue](app/docs/adjustments.md) on RAW photos to change
   hues while keeping Blender AgX’s tone curve.
 - **Adjust locally** with brushes, gradients, range masks,
+  [portrait retouching](app/docs/adjustments.md#retouch-a-portrait),
   [AI selections](app/docs/masks.md), and [Heal & generative removal](app/docs/heal.md).
 - **Go further** with [film simulation](app/docs/film-simulation.md),
   [film looks and presets](app/docs/presets-and-looks.md), negative conversion,
