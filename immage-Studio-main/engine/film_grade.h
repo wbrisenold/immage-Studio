@@ -4,6 +4,26 @@
 #pragma once
 #include <math.h>
 
+// U4 in linear Rec.709. Distance 0.80 starts the shoulder, 1.40 maps to 1.
+// Return false for an exact bypass, including the working-space round trip.
+static inline int immage_u4(float *rgb, float amount)
+{
+  const float peak = fmaxf(rgb[0], fmaxf(rgb[1], rgb[2]));
+  if(amount <= 0.f || peak <= 1e-6f) return 0;
+  const float scale = .6f / powf(powf(3.f, 1.2f) - 1.f, 1.f / 1.2f);
+  int changed = 0;
+  for(int i = 0; i < 3; ++i)
+  {
+    const float distance = (peak - rgb[i]) / peak;
+    if(distance <= .8f) continue;
+    const float excess = distance - .8f;
+    const float compressed = .8f + excess / powf(1.f + powf(excess / scale, 1.2f), 1.f / 1.2f);
+    rgb[i] += amount * (peak * (1.f - compressed) - rgb[i]);
+    changed = 1;
+  }
+  return changed;
+}
+
 static inline void immage_film_grade(const float *base, float *film, const float *weights,
                                      float color, float tone, float peak)
 {

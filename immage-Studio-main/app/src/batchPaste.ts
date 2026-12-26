@@ -142,6 +142,10 @@ export async function recalculateAiMasks(c: Clip): Promise<Clip> {
     if (shape.type !== "object") continue;
     const recipe = shape.ai;
     const kind = shape.depth ? "depth" : recipe!.kind;
+    // portrait masks are built from the source photo's faces and landmarks
+    if (kind === "portrait") {
+      throw Error(`AI mask "${m.name}" is a portrait retouch mask; make the portrait mask on this photo again`);
+    }
     const model = kind === "depth" ? "mask-depth-da2-small" : kind === "object" ? "mask-object-sam21-small"
       : kind === "face" ? FACE_MODEL
       : kind === "subject" || kind === "background" ? "mask-subject-birefnet-lite" : "mask-scene-segformer-b2";

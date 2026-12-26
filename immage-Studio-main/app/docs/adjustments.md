@@ -149,13 +149,21 @@ The depth model is downloaded or repaired through the normal AI model flow.
 The mask remains editable in **Masks**, and the adjustment is saved with the
 photo edit.
 
+### Retouch a portrait
+
+Adjust skin, face lighting, eyes and teeth separately with the included models.
+
+1. Open **Creative tools** and select **Portraits**.
+2. Raise **Brighten eyes** and wait for Immage to find the eyes in your photo.
+3. Adjust **Define irises**, **Smooth skin**, **Light the face** or **Whiten
+   teeth** as needed. Each slider creates a separate mask.
+4. Return a slider to zero to remove its mask and effect.
+
 ### Open the other model-backed tools
 
 - **HDR** opens HDR Merge for the selected RAW brackets. HDR export remains
   available in the Export dialog.
 - **Remove** opens the Heal panel, including generative removal.
-- **Portraits** opens Face masks. Download the Faces model in **Preferences ›
-  General › AI models** before making a face mask.
 - **Pick the best** opens Auto Cull, which can score sharpness, duplicates,
   faces, and closed eyes when the relevant models are installed.
 - **On-device AI** opens the AI model cards. Models run locally and are

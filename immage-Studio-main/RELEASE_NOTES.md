@@ -7,6 +7,11 @@ what Immage's update banner shows under Release Notes.
 
 Improvements
 
+- **Film Simulation:** Raise U4 Gamut Compression from zero to soften
+  extreme colors. The existing Gamut Compression switch stays independent.
+- **Portraits:** Smooth skin, light faces, brighten eyes, define irises and
+  whiten teeth with separate sliders in Creative tools. Each slider creates
+  its own mask. Return it to zero to remove that mask.
 - **Export preview:** The preview now uses the same full-resolution RAW
   detail adjustment as the exported photo. It may take longer to appear.
 - **RAW detail:** AgX uses Rembrandt’s camera matching method across export

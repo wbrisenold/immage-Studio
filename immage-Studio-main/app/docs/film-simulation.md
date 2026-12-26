@@ -130,6 +130,16 @@ The steps are:
 Film Simulation is slow to render, especially with grain and halation on,
 so sliders can lag behind your drags.
 
+## Soften extreme colors
+
+1. Open **Film Simulation** and expand **Advanced**.
+2. Under **Color Science**, raise **U4 Gamut Compression** while watching
+   saturated areas such as neon signs. Zero leaves the film result unchanged.
+   At 1.00 you get the full correction.
+
+The separate **Gamut Compression** switch controls the film simulator’s own
+compression. U4 runs after it and uses a threshold of 0.80 and reach of 1.40.
+
 ## Export a positive to the library
 
 Below the panel, **Export to Library** saves a separate copy beside the

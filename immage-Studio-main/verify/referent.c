@@ -46,6 +46,14 @@ static void check_detail(void)
 
 int main(void)
 {
+  float edge[] = {1.f, .5f, -.4f};
+  assert(!immage_u4(edge, 0.f) && edge[2] == -.4f);
+  assert(immage_u4(edge, .5f) && fabsf(edge[2] + .2f) < 1e-6f);
+  edge[2] = -.4f;
+  assert(immage_u4(edge, 1.f) && fabsf(edge[2]) < 1e-6f);
+  assert(edge[0] == 1.f && edge[1] == .5f);
+  float neutral[] = {.5f, .5f, .5f};
+  assert(!immage_u4(neutral, 1.f));
   check_detail();
   const float weights[] = { .2126f, .7152f, .0722f };
   const float input[] = { .24f, .31f, .26f };

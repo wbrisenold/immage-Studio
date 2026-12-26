@@ -37,7 +37,7 @@ const ADVANCED: { title: string; ids: string[]; print?: boolean }[] = [
   { title: "Scanner", ids: ["output_scale", "scan_blur", "scan_usm_sigma", "scan_usm_amount", "glare_percent",
                             "scan_black_correction", "scan_black_level", "scan_white_correction",
                             "scan_white_level"] },
-  { title: "Color Science", ids: ["adaptation_bandwidth", "adaptation_surface", "gamut_compress"] },
+  { title: "Color Science", ids: ["adaptation_bandwidth", "adaptation_surface", "gamut_compress", "u4_amount"] },
 ];
 const id = (field: string) => `sf_${field}`;
 
