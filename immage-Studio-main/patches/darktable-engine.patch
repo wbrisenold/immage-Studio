@@ -2096,9 +2096,19 @@ diff --git a/src/iop/agx.c b/src/iop/agx.c
 +  DT_AGX_REFERENT = 6,       // $DESCRIPTION: "Rec2020 · Referent Hue"
 +  DT_AGX_NORMALIZED = 7,     // $DESCRIPTION: "Rec2020 · Referent Normalized"
  } dt_iop_agx_base_primaries_t;
- 
+
  // Params exposed on the UI
-@@ -349,6 +352,8 @@
+@@ -295,6 +298,9 @@
+   primaries_params_t primaries_params;
+   // to rebuild the curve for the output headroom, only known at process time
+   dt_iop_agx_params_t params;
++  dt_imgid_t detail_image;
++  int detail_width, detail_height;
++  double detail_boost[2];
+ } dt_iop_agx_data_t;
+
+ static void _set_scene_referred_default_params(dt_iop_agx_params_t *p);
+@@ -349,6 +355,8 @@
        return DT_COLORSPACE_DISPLAY_P3;
      case DT_AGX_ADOBE_RGB:
        return DT_COLORSPACE_ADOBERGB;
@@ -2107,19 +2117,19 @@ diff --git a/src/iop/agx.c b/src/iop/agx.c
      case DT_AGX_REC2020: // Fall through
      default:
        return DT_COLORSPACE_LIN_REC2020; // Default/fallback
-@@ -483,6 +488,8 @@
+@@ -483,6 +491,8 @@
      case DT_AGX_WORK_PROFILE:
        return pipe_work_profile;
- 
+
 +    case DT_AGX_NORMALIZED:
 +    case DT_AGX_REFERENT:
      case DT_AGX_REC2020:
      case DT_AGX_DISPLAY_P3:
      case DT_AGX_ADOBE_RGB:
-@@ -1315,31 +1322,71 @@
+@@ -1315,31 +1325,71 @@
    }
  }
- 
+
 -// move only the pivot's relative (input) exposure, and recalculate its output based on mid-gray
 +// Immage's SDR preview graph and metadata-based level calculation.
 +#pragma GCC visibility push(default)
@@ -2206,13 +2216,13 @@ diff --git a/src/iop/agx.c b/src/iop/agx.c
 +  if(!immage_agx_pick_pivot(self, self->picked_color, profile, &x, &y)) return;
 +  p->curve_pivot_x = x;
 +  p->curve_pivot_y_linear_output = y;
- 
+
    DT_ENTER_GUI_UPDATE();
    dt_bauhaus_slider_set(g->basic_curve_controls.curve_pivot_x,
-@@ -1355,13 +1402,9 @@
+@@ -1355,13 +1405,9 @@
    dt_iop_agx_params_t *p = self->params;
    const dt_iop_agx_gui_data_t *g = self->gui_data;
- 
+
 -  const float picked_input_luminance = _luminance_from_profile(self->picked_color, profile);
 -  const float picked_ev = CLAMPF(log2f(fmaxf(_epsilon, picked_input_luminance) / 0.18f),
 -                                  p->range_black_relative_ev,
@@ -2223,12 +2233,21 @@ diff --git a/src/iop/agx.c b/src/iop/agx.c
 +  float x;
 +  if(!immage_agx_pick_pivot(self, self->picked_color, profile, &x, NULL)) return;
 +  p->curve_pivot_x = x;
- 
+
    // Update the slider visually
    DT_ENTER_GUI_UPDATE();
-@@ -1521,6 +1564,14 @@
+@@ -1473,7 +1519,7 @@
+                      base_to_pipe_transposed);
+ }
+
+-void process(dt_iop_module_t *self,
++static void agx_render(dt_iop_module_t *self,
+              dt_dev_pixelpipe_iop_t *piece,
+              const void *const ivoid,
+              void *const ovoid,
+@@ -1521,6 +1567,14 @@
    rendering_profile.nonlinearlut = FALSE; // no LUT for this linear transform
- 
+
    const gboolean base_working_same_profile = pipe_work_profile == base_profile;
 +  const gboolean normalized = d->params.base_primaries == DT_AGX_NORMALIZED;
 +  const gboolean referent = normalized || d->params.base_primaries == DT_AGX_REFERENT;
@@ -2241,10 +2260,28 @@ diff --git a/src/iop/agx.c b/src/iop/agx.c
    const tone_mapping_params_t tone_mapping_params = d->params.target_white_from_output
      ? _pipe_tone_mapping_params(&d->params, piece->pipe->output_headroom)
      : d->tone_mapping_params;
-@@ -1561,6 +1612,15 @@
+@@ -1528,7 +1582,7 @@
+   DT_OMP_FOR()
+   for(size_t k = 0; k < 4 * n_pixels; k += 4)
+   {
+-    const float *const restrict pix_in = in + k;
++    const float *const pix_in = in + k;
+     dt_aligned_pixel_t sanitised_in = { 0.f };
+     for_each_channel(c)
+     {
+@@ -1536,7 +1590,7 @@
+       // allow about 22.5 EV above mid-gray, including out-of-gamut pixels, getting rid of NaNs
+       sanitised_in[c] = isnan(component) ? 0.f : CLAMPF(component, -1e6f, 1e6f);
+     }
+-    float *const restrict pix_out = out + k;
++    float *const pix_out = out + k;
+
+     // Convert from pipe working space to base space
+     dt_aligned_pixel_t base_rgb = { 0.f };
+@@ -1561,9 +1615,32 @@
      // Convert from internal rendering space back to pipe working space
      dt_apply_transposed_color_matrix(rendering_rgb, rendering_to_pipe_transposed, pix_out);
- 
+
 +    if(referent)
 +    {
 +      dt_aligned_pixel_t scene = { 0.f }, mapped = { 0.f };
@@ -2257,15 +2294,37 @@ diff --git a/src/iop/agx.c b/src/iop/agx.c
      // Copy over the alpha channel
      pix_out[3] = sanitised_in[3];
    }
-@@ -2931,6 +2991,9 @@
++}
++
++#include "rembrandt.h"
++
++void process(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece,
++             const void *input, void *output,
++             const dt_iop_roi_t *roi_in, const dt_iop_roi_t *roi_out)
++{
++  if(piece->colors == 4 && input != output && dt_image_is_raw(&self->dev->image_storage))
++  {
++    rb_render(self, piece, input, output, roi_in, roi_out);
++    return;
++  }
++  agx_render(self, piece, input, output, roi_in, roi_out);
+ }
+
+ static gboolean _agx_draw_curve(GtkWidget *widget,
+@@ -2931,6 +3008,14 @@
    processing_params->tone_mapping_params = _calculate_tone_mapping_params(p);
    processing_params->primaries_params = _get_primaries_params(p);
    processing_params->params = *p;
++  if(dt_image_is_raw(&self->dev->image_storage))
++  {
++    piece->process_tiling_ready = FALSE;
++    piece->process_cl_ready = FALSE;
++  }
 +  // The standard OpenCL kernel has no Referent lookup.
 +  if(p->base_primaries == DT_AGX_REFERENT || p->base_primaries == DT_AGX_NORMALIZED)
 +    piece->process_cl_ready = FALSE;
  }
- 
+
  void reload_defaults(dt_iop_module_t *self)
 diff --git a/src/iop/exposure.c b/src/iop/exposure.c
 index 4c8975c63d..18bf5269d3 100644

@@ -69,6 +69,7 @@ This is the compact routing index loaded into every agent session. Read [archite
 
 ## Engine (`engine/`)
 
+- `rembrandt.h` matches RAW detail before AgX. `verify/referent.c` checks the kernels.
 - `referent.h` uses the AgX scene input and output to transfer Referent hue.
   `scripts/referent_cube.py` verifies and compiles the LUT. `scripts/build_referent_plugin.sh`
   rebuilds the local Linux module. `verify/referent.c` checks the color math;

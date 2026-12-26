@@ -298,6 +298,9 @@ typedef struct dt_iop_agx_data_t
   primaries_params_t primaries_params;
   // to rebuild the curve for the output headroom, only known at process time
   dt_iop_agx_params_t params;
+  dt_imgid_t detail_image;
+  int detail_width, detail_height;
+  double detail_boost[2];
 } dt_iop_agx_data_t;
 
 static void _set_scene_referred_default_params(dt_iop_agx_params_t *p);
@@ -1516,7 +1519,7 @@ static void _create_matrices(const primaries_params_t *params,
                      base_to_pipe_transposed);
 }
 
-void process(dt_iop_module_t *self,
+static void agx_render(dt_iop_module_t *self,
              dt_dev_pixelpipe_iop_t *piece,
              const void *const ivoid,
              void *const ovoid,
@@ -1579,7 +1582,7 @@ void process(dt_iop_module_t *self,
   DT_OMP_FOR()
   for(size_t k = 0; k < 4 * n_pixels; k += 4)
   {
-    const float *const restrict pix_in = in + k;
+    const float *const pix_in = in + k;
     dt_aligned_pixel_t sanitised_in = { 0.f };
     for_each_channel(c)
     {
@@ -1587,7 +1590,7 @@ void process(dt_iop_module_t *self,
       // allow about 22.5 EV above mid-gray, including out-of-gamut pixels, getting rid of NaNs
       sanitised_in[c] = isnan(component) ? 0.f : CLAMPF(component, -1e6f, 1e6f);
     }
-    float *const restrict pix_out = out + k;
+    float *const pix_out = out + k;
 
     // Convert from pipe working space to base space
     dt_aligned_pixel_t base_rgb = { 0.f };
@@ -1624,6 +1627,20 @@ void process(dt_iop_module_t *self,
     // Copy over the alpha channel
     pix_out[3] = sanitised_in[3];
   }
+}
+
+#include "rembrandt.h"
+
+void process(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece,
+             const void *input, void *output,
+             const dt_iop_roi_t *roi_in, const dt_iop_roi_t *roi_out)
+{
+  if(piece->colors == 4 && input != output && dt_image_is_raw(&self->dev->image_storage))
+  {
+    rb_render(self, piece, input, output, roi_in, roi_out);
+    return;
+  }
+  agx_render(self, piece, input, output, roi_in, roi_out);
 }
 
 static gboolean _agx_draw_curve(GtkWidget *widget,
@@ -2991,6 +3008,11 @@ void commit_params(dt_iop_module_t *self,
   processing_params->tone_mapping_params = _calculate_tone_mapping_params(p);
   processing_params->primaries_params = _get_primaries_params(p);
   processing_params->params = *p;
+  if(dt_image_is_raw(&self->dev->image_storage))
+  {
+    piece->process_tiling_ready = FALSE;
+    piece->process_cl_ready = FALSE;
+  }
   // The standard OpenCL kernel has no Referent lookup.
   if(p->base_primaries == DT_AGX_REFERENT || p->base_primaries == DT_AGX_NORMALIZED)
     piece->process_cl_ready = FALSE;

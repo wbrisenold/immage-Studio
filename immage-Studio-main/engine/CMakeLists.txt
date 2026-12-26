@@ -15,6 +15,7 @@ target_include_directories(spektrafilm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 find_package(PkgConfig REQUIRED)
 find_package(JPEG REQUIRED)
+target_link_libraries(agx JPEG::JPEG)
 find_package(ZLIB REQUIRED)
 pkg_check_modules(JSON_GLIB REQUIRED json-glib-1.0)
 

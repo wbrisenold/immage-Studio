@@ -14,7 +14,7 @@ if [ ! -f "$build/referent_cube.inc" ] || [ scripts/referent_cube.py -nt "$build
   python3 scripts/referent_cube.py "$build/referent_cube.inc"
 fi
 if [ ! -x "$build/check-referent" ] || [ verify/referent.c -nt "$build/check-referent" ] ||
-   [ engine/film_grade.h -nt "$build/check-referent" ] ||
+   [ engine/film_grade.h -nt "$build/check-referent" ] || [ engine/rembrandt.h -nt "$build/check-referent" ] ||
    [ engine/referent.h -nt "$build/check-referent" ] || [ "$build/referent_cube.inc" -nt "$build/check-referent" ]; then
   ${CC:-cc} -std=c11 -O2 -I"$build" verify/referent.c -lm -o "$build/check-referent"
 fi
@@ -23,7 +23,7 @@ for module in agx spektrafilm; do
   plugin="$lib/plugins/lib$module.so"
   if [ -f "$build/lib$module.so" ] && cmp -s "$build/lib$module.so" "$plugin" &&
    [ "$plugin" -nt "$src/iop/$module.c" ] && [ "$plugin" -nt engine/referent.h ] &&
-   [ "$plugin" -nt engine/film_grade.h ] &&
+   [ "$plugin" -nt engine/film_grade.h ] && [ "$plugin" -nt engine/rembrandt.h ] &&
    [ "$plugin" -nt "$build/referent_cube.inc" ] && [ "$plugin" -nt scripts/build_referent_plugin.sh ]; then
     continue
   fi
@@ -33,7 +33,7 @@ for module in agx spektrafilm; do
     -fPIC -fopenmp -I"$src" -I"$src/external/OpenCL" -Idarktable/data/kernels -I"$build" -Iengine \
     $(pkg-config --cflags gtk+-3.0 json-glib-1.0 lcms2 libxml-2.0 librsvg-2.0) \
     -shared "$build/introspection_$module.c" -L"$lib" -ldarktable \
-    $(pkg-config --libs gtk+-3.0 json-glib-1.0) -lm \
+    $(pkg-config --libs gtk+-3.0 json-glib-1.0) -lm -ljpeg \
     -Wl,-rpath,'$ORIGIN/..:$ORIGIN/../deps' -o "$build/lib$module.so"
 done
 for module in agx spektrafilm; do

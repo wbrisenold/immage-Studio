@@ -126,6 +126,24 @@ the window's web process,
 over the mapped file itself: WebKit stops the web process when a page is
 given memory it didn't allocate.
 
+### RAW detail before AgX
+
+[`engine/rembrandt.h`](../../../engine/rembrandt.h) ports the detail fit and
+sampling kernels from [Rembrandt](https://github.com/wbrisenold/rembrandt/tree/4e6d6a5fc6cf995f87be797fdc09d0be21d8e6c4).
+The CPU AgX path compares a reduced scene with the embedded JPEG. For CR3 it
+selects the largest complete JPEG in the first 32 MiB, falling back to
+darktable's preview if necessary. It reduces camera luminance once with
+Lanczos3 to avoid blurring the fine band during calibration. Each trial
+uses a half-level mip bias and runs through Immage’s AgX transform. The pipe
+keeps the two fitted strengths for the current image and dimensions. It applies
+the gain to linear RGB before AgX. Final export sizing and encoding stay in
+darktable. The fit needs a whole frame, so RAW AgX disables tiled and OpenCL
+processing. Other tone mappers bypass the fit.
+
+`export_preview` requests a high-quality pipe (`draft: false`) so AgX
+sees the same scene dimensions as export. Only the output is capped at
+1,400 pixels. The transient sRGB JPEG still uses quality 85.
+
 ## Front end
 
 State lives in React `useState` and refs, mostly in `App`, plus four small
@@ -1864,7 +1882,7 @@ whether it belongs in `COMPONENTS` ([backup.rs](../../src-tauri/src/backup.rs)).
 | [fetch_immporter.sh](../../scripts/fetch_immporter.sh), [immporter.rev](../../immporter.rev) | The importer, cloned into the gitignored `immporter/` at a pinned commit. |
 | [app/docs/](../README.md) | The user guide, for photographers. |
 | [benchmarking/README.md](../../../benchmarking/README.md) | Performance suite, results and findings. |
-| [darktable/dev-doc/](../../../darktable/dev-doc/README.md) | darktable's own developer docs: the module API, pixelpipe, introspection. Read them before changing the engine's calls into darktable. |
+| [darktable/dev-doc/](https://github.com/darktable-org/darktable/blob/f3d053079ad7634bb614d9fa5f51ea6f181600a2/dev-doc/README.md) | darktable's own developer docs: the module API, pixelpipe, introspection. Read them before changing the engine's calls into darktable. |
 
 For MinGW, `engine/CMakeLists.txt` excludes the five static OpenCV archives
 from `lib_darktable`'s automatic DLL exports. Otherwise the engine's import

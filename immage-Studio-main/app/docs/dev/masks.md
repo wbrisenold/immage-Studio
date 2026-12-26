@@ -362,7 +362,7 @@ the frame at release. `_combined_member_changed` keeps a combined mask
 current when a member is reshaped or deleted.
 
 What it bought, from the benchmark's masks table
-([SUMMARY.md](../../../benchmarking/SUMMARY.md), median across photos,
+([generated SUMMARY.md](../../../benchmarking/README.md), median across photos,
 CPU):
 
 | Step | Instance per mask | Shared |

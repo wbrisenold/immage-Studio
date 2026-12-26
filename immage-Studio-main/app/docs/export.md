@@ -10,6 +10,11 @@ Open it with **Export** on the rail, or ⇧⌘E.
 The dialog has three columns: presets on the left, settings in the middle,
 and a preview of the first photo on the right. Each section folds to a summary.
 
+The preview uses the same full-resolution processing and camera reference
+as export before resizing the photo to fit. It can take a while to appear.
+The preview is an sRGB JPEG up to 1,400 pixels on the long edge. Check the
+exported file at 100% to judge individual pixels and compression.
+
 ## Presets
 
 - **Built-in**:
@@ -69,6 +74,11 @@ See [Immich](immich.md).
 Dates take formats like `{datecaptured:YYYY.MM}`. Unsupported characters become `_`.
 
 ## Format & Size
+
+When you edit a RAW photo with **AgX**, Immage uses the camera preview to
+adjust sharpness across export formats. If the preview is missing, too small
+or softer than the edit, you may see no change. Check the exported photo at
+100% before adding more sharpening.
 
 - **Format**: **JPEG**, **TIFF**, **PNG**, **WebP**, **JPEG XL**, **AVIF**,
   **HEIF**, **OpenEXR**, or **DNG** (`.heic` for HEIF).

@@ -12,16 +12,18 @@
   <a href="https://github.com/Rhettus/immage/actions/workflows/build.yml?query=branch%3Amain+event%3Apush"><img alt="Build status on main" src="https://github.com/Rhettus/immage/actions/workflows/build.yml/badge.svg?branch=main&amp;event=push"></a>
 </p>
 
-Immage is a raw photo editor with familiar panels, sliders and shortcuts,
-powered by [darktable](https://www.darktable.org/). It is for photographers
-who want a straightforward editing workflow, sensible defaults and photos
-organized in folders rather than an editor’s catalog.
+**Immage Studio** is a folder-based RAW photo editor built on
+[Immage](https://github.com/Rhettus/immage) and [darktable](https://www.darktable.org/).
+This fork adds AgX Referent Hue, film grading over AgX, and automatic
+RAW detail matching based on [Rembrandt](https://github.com/wbrisenold/rembrandt).
+The Export preview uses the same full-resolution sharpening as the final
+render, then scales it to fit the dialog.
 
 A personal, non-commercial project, Immage is available for macOS, Windows
 and Linux. **All builds are alpha; bugs are expected.**
 
 [Website](https://immage.photo/) ·
-[Download Immage](https://github.com/Rhettus/immage/releases) ·
+[Upstream Immage downloads](https://github.com/Rhettus/immage/releases) ·
 [Getting started](app/docs/getting-started.md) ·
 [User guide](app/docs/README.md) ·
 [Release notes](RELEASE_NOTES.md)
@@ -51,7 +53,9 @@ and Linux. **All builds are alpha; bugs are expected.**
   [Immich integration](app/docs/immich.md).
 - **Share your work**: [export](app/docs/export.md), [print](app/docs/print.md)
   with soft proofing, or open photos in other editors with
-  [Edit In](app/docs/edit-in.md). Export with your presets from a script with
+  [Edit In](app/docs/edit-in.md). AgX uses the embedded RAW preview to
+  [match detail across export formats](app/docs/export.md#format--size).
+  Export with your presets from a script with
   the [command line](app/docs/command-line.md), or
   [edit photos with an AI assistant](app/docs/ai-assistant.md), also on the
   photo open in Immage.

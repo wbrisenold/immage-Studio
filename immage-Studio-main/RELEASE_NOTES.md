@@ -7,6 +7,11 @@ what Immage's update banner shows under Release Notes.
 
 Improvements
 
+- **Export preview:** The preview now uses the same full-resolution RAW
+  detail adjustment as the exported photo. It may take longer to appear.
+- **RAW detail:** AgX uses Rembrandt’s camera matching method across export
+  formats, including JPEG and PNG. For Canon CR3 photos, Immage looks for
+  the full-size camera JPEG so a small preview won’t soften the result.
 - **AgX · Referent Hue:** Choose this RAW profile to keep Blender AgX’s
   contrast and highlight roll-off while using the hues of Cullen Kelly
   Color’s Referent viewing LUT. The look carries through to export.
