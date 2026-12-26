@@ -20,12 +20,14 @@ run() {
   say "==> $label: $command"
   case "$label" in build|build-clean|build-release) check_space ;; esac
   # shellcheck disable=SC2086
-  bash -c "$command"
+  bash -c "$command" || return $?
   case "$label" in build|build-clean|build-release) check_space ;; esac
 }
 
 check_space() {
-  if [ -d immage-Studio-main ]; then python3 scripts/immage-space.py check; fi
+  if [ -f immage-Studio-main/app/src-tauri/Cargo.toml ] || [ -f app/src-tauri/Cargo.toml ]; then
+    python3 scripts/immage-space.py check
+  fi
 }
 
 check_disk() {

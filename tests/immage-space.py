@@ -27,6 +27,7 @@ class SpaceTest(unittest.TestCase):
         self.debug = self.root / space["TARGET"] / "debug"
         self.cache = self.debug / "incremental"
         self.cache.mkdir(parents=True)
+        self.debug.parent.parent.joinpath("Cargo.toml").touch()
         (self.root / ".gitignore").write_text("target/\n")
         (self.debug / ".cargo-lock").touch()
 

@@ -1,6 +1,6 @@
 name: sync-template
 #
-# Periodically pull template updates from the upstream agent-engineering-template.
+# Set TEMPLATE_UPSTREAM to the upstream owner/repository to opt into sync.
 # Keep the local project divergence explicit; this workflow only merges the
 # template scaffolding, never the project's own source.
 #
@@ -34,6 +34,7 @@ concurrency:
 
 jobs:
   sync:
+    if: vars.TEMPLATE_UPSTREAM != '' && vars.TEMPLATE_UPSTREAM != github.repository
     name: Sync template upstream
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -51,7 +52,7 @@ jobs:
 
       - name: Pull template upstream
         env:
-          UPSTREAM: https://github.com/wbrisenold/agent-engineering-template.git
+          UPSTREAM: https://github.com/${{ vars.TEMPLATE_UPSTREAM }}.git
           BRANCH: main
         run: |
           set -euo pipefail
@@ -89,9 +90,9 @@ jobs:
 
       - name: Commit and push the sync
         env:
-          GIT_AUTHOR_NAME: "agent-engineering-template-sync"
+          GIT_AUTHOR_NAME: "template-sync"
           GIT_AUTHOR_EMAIL: "noreply@freebuff.com"
-          GIT_COMMITTER_NAME: "agent-engineering-template-sync"
+          GIT_COMMITTER_NAME: "template-sync"
           GIT_COMMITTER_EMAIL: "noreply@freebuff.com"
         run: |
           set -euo pipefail
@@ -104,7 +105,7 @@ jobs:
           git add -A
           git commit -m "chore: sync template upstream
 
-          Merge upstream/main from wbrisenold/agent-engineering-template.
+          Merge upstream/main from the configured template repository.
           Template-managed scaffolding updated; project-specific files unchanged
           unless a real conflict was reviewed and resolved."
 

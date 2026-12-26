@@ -18,7 +18,7 @@ report() {
     printf '  %-12s %s\n' "$p" "$(du -sh "$p" | awk '{print $1}')"
   done
   printf '\nReclaimable now: %s MB\n' "$((total / 1024))"
-  if [ -d immage-Studio-main/app/src-tauri/target ]; then
+  if [ -d immage-Studio-main/app/src-tauri/target ] || [ -d app/src-tauri/target ]; then
     printf '\nImmage (separate opt-in cleanup: ./bin/tpl clean --stale):\n'
     python3 scripts/immage-space.py report
   fi

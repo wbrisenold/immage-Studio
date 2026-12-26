@@ -1,9 +1,9 @@
 # Unit testing with cmocka
 
 This folder contains unit tests
-([https://en.wikipedia.org/wiki/Unit_testing](URL)) for different code units of
+([unit testing](https://en.wikipedia.org/wiki/Unit_testing)) for different code units of
 darktable. The tests are written with the help of cmocka
-([https://cmocka.org](URL)).  This is a unit testing framework designed for C
+([cmocka](https://cmocka.org)).  This is a unit testing framework designed for C
 with the support of function mocking. By coincident the maintainer of cmocka is
 also a contributor to darktable.
 

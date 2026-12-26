@@ -10,7 +10,10 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-tar -C "$root" -X "$root/scripts/template-excludes" -cf - . | tar -C "$tmp" -xf -
+mkdir -p "$tmp/bin" "$tmp/scripts" "$tmp/config"
+cp "$root/bin/tpl" "$tmp/bin/"
+cp "$root/scripts/launch.sh" "$root/scripts/cleanup.sh" "$tmp/scripts/"
+printf 'build/\n' >"$tmp/.gitignore"
 cd "$tmp" || exit 1
 git init -q
 

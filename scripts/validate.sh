@@ -58,7 +58,7 @@ else
 fi
 
 # C04 relative links resolve
-if python3 scripts/check-links.py >/tmp/tpl-links.log 2>&1; then
+if python3 scripts/check-links.py >"$tmpdir/links.log" 2>&1; then
   ok "C04 relative links"
 else
   printf '     %s\n' "$(head -5 "$tmpdir/links.log")"
@@ -66,16 +66,44 @@ else
 fi
 
 # C05 no container files
-if find . -path ./.git -prune -o \( -iname 'Dockerfile*' -o -iname 'docker-compose*' -o -name '.devcontainer' \) -print | grep -q .; then
+# Validate the files that can ship, including new untracked sources. Build
+# caches and installed dependencies are not part of the source distribution.
+git ls-files -z --cached --others --exclude-standard >"$tmpdir/source" || exit 1
+if ! python3 - "$tmpdir/source" <<'PY'
+import hashlib, os, pathlib, re, sys
+# The ZIP checkout expands the pinned darktable submodule. Verify its five
+# upstream files byte-for-byte; a new file or an edit must fail this check.
+upstream = {
+    ".ci/Dockerfile": "d33c31e652ed738ac56315e23af612b7e8d1747c",
+    ".devcontainer/Dockerfile": "2154b6275ac9cb07a2a47b460cf3929c8a1f93ef",
+    ".devcontainer/README.md": "2a916d987b1e1051a674e6ca2cbd3eecf8df8bc2",
+    ".devcontainer/devcontainer-lock.json": "b6f196a724aec493b1631d8fa42988847c761781",
+    ".devcontainer/devcontainer.json": "e7d3730d53bd59a39dac13d282c4ff0d3cb3ab87",
+}
+prefix = "immage-Studio-main/darktable/"
+bad = []
+for raw in pathlib.Path(sys.argv[1]).read_bytes().split(b"\0"):
+    name = os.fsdecode(raw)
+    if not re.search(r"(^|/)(Dockerfile[^/]*|docker-compose[^/]*|\.devcontainer)(/|$)", name, re.I):
+        continue
+    if name.startswith(prefix) and name[len(prefix):] in upstream:
+        data = pathlib.Path(name).read_bytes()
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == upstream[name[len(prefix):]]:
+            continue
+    bad.append(name)
+if bad:
+    sys.exit("\n".join(bad))
+PY
+then
   bad "C05 no container files"
 else
   ok "C05 no container files"
 fi
 
 # C06 no secrets in the tree
-if grep -rInE '(ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{24,})' \
-  --exclude-dir=.git . >/tmp/tpl-secrets.log 2>&1 && [ -s /tmp/tpl-secrets.log ]; then
-  printf '     %s\n' "$(head -3 "$tmpdir/secrets.log")"
+if git grep --untracked -IlE '(ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY|(^|[^[:alnum:]_])sk-[A-Za-z0-9]{24,})' \
+  -- . >"$tmpdir/secrets.log" 2>&1 || [ "$?" -ne 1 ]; then
+  head -3 "$tmpdir/secrets.log"
   bad "C06 no secrets"
 else
   ok "C06 no secrets"
@@ -673,7 +701,8 @@ grep -qi 'elastic license' licenses/context-mode-Elastic-2.0.txt || license_prob
 for needle in "Context Mode" "Elastic-2.0" "2.2.12" "Not vendored"; do
   grep -qF "$needle" THIRD_PARTY_NOTICES.md || license_problems=1
 done
-if find . -path ./.git -prune -o \( -name 'server.mjs' -o -name 'hook.mjs' -o -name 'context-mode*.tar.gz' \) -print | grep -q .; then
+if tr '\0' '\n' <"$tmpdir/source" | grep -E '(^|/)(server\.mjs|hook\.mjs|context-mode[^/]*\.tar\.gz)$' >"$tmpdir/bundles"; then
+  cat "$tmpdir/bundles"
   license_problems=1
 fi
 if [ "$license_problems" -eq 0 ]; then ok "C41 Context Mode licence"; else bad "C41 Context Mode licence"; fi
@@ -695,10 +724,8 @@ fi
 
 # C43 no machine-specific path reaches the template
 path_problems=0
-if grep -rn --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=tsc-cache \
-  --exclude-dir=state --exclude-dir=results --exclude='*.log' \
-  --exclude=.git --exclude=validate.sh --exclude=validation.md \
-  -e '/home/ken' -e '/opt/Freebuff' -e 'gnome-libsecret' . >"$tmpdir/paths.log" 2>&1; then
+if git grep --untracked -InF -e '/home/ken' -e '/opt/Freebuff' -e 'gnome-libsecret' \
+  -- . ':!scripts/validate.sh' ':!docs/engineering/validation.md' >"$tmpdir/paths.log" 2>&1 || [ "$?" -ne 1 ]; then
   printf '     %s\n' "$(head -3 "$tmpdir/paths.log")"
   path_problems=1
 fi
@@ -749,18 +776,23 @@ fi
 if [ "$is_template" -eq 0 ]; then
   skip "C47 template identity (derived project)"
 else
-origin=$(git remote get-url origin 2>/dev/null || true)
-identity=1
-case "$origin" in
-  https://github.com/wbrisenold/agent-engineering-template|\
-  https://github.com/wbrisenold/agent-engineering-template.git|\
-  git@github.com:wbrisenold/agent-engineering-template.git|\
-  ssh://git@github.com/wbrisenold/agent-engineering-template.git) ;;
-  *)
+# Exercise a real derived identity regardless of the template checkout's remote.
+if (
+    child="$tmpdir/identity-child"
+    mkdir -p "$child" "$tmpdir/offline" || exit 1
+    printf '#!/bin/sh\nexit 1\n' >"$tmpdir/offline/gh"
+    chmod +x "$tmpdir/offline/gh"
+    tar -X scripts/template-excludes -cf - . | tar -xf - -C "$child" || exit 1
+    cd "$child" || exit 1
+    git init -q && git add -A || exit 1
+    PATH="$tmpdir/offline:$PATH" HEADLESS_WAYLAND_AUTOSETUP=0 ./scripts/init-repo.sh \
+      --repo fixture/identity-child --title 'Identity Child' >"$tmpdir/identity-init.log" 2>&1 ||
+      { tail -6 "$tmpdir/identity-init.log"; exit 1; }
+    identity=1
     if git grep -n -F -e 'wbrisenold/agent-engineering-template' \
       -e 'Agent Engineering Template' -e 'agent-engineering-template' \
       -e 'This affects the template itself' \
-      -- . ':!scripts/init-repo.sh' ':!scripts/validate.sh' >"$tmpdir/identity.log" 2>&1; then
+      -- . ':!scripts/init-repo.sh' ':!scripts/validate.sh' ':!scripts/blank-template.sh' >"$tmpdir/identity.log" 2>&1; then
       printf '     %s\n' "$(head -3 "$tmpdir/identity.log")"
       identity=0
     fi
@@ -794,9 +826,9 @@ case "$origin" in
       phrase_check docs/beginner-guide.md 'supports this template'
       phrase_check AGENTS.md 'Template status'
       phrase_check docs/agents/issue-tracker.md 'made from this template'
-    fi ;;
-esac
-if [ "$identity" -eq 1 ]; then ok "C47 template identity removed"; else bad "C47 template identity removed"; fi
+    fi
+    [ "$identity" -eq 1 ]
+); then ok "C47 template identity removed"; else bad "C47 template identity removed"; fi
 fi
 
 # C48 Pilot start, status and resume

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,7 +12,13 @@ IGNORE_PREFIXES = ("http://", "https://", "mailto:", "tel:", "#")
 
 
 def markdown_files(root: Path):
-    for path in root.rglob("*.md"):
+    names = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"], cwd=root
+    )
+    for name in names.decode(errors="surrogateescape").split("\0"):
+        path = root / name
+        if not name or not path.is_file():
+            continue
         parts = set(path.parts)
         if parts & {".git", ".cache", "node_modules", ".venv", "target"}:
             continue
@@ -27,13 +34,27 @@ def missing_links(root: Path) -> list[str]:
     for path in markdown_files(root):
         text = path.read_text(encoding="utf-8", errors="replace")
         text = re.sub(r"```.*?```", "", text, flags=re.S)
+        text = re.sub(r"`[^`\n]+`", "", text)
         for target in LINK.findall(text):
             if target.startswith(IGNORE_PREFIXES) or "{{" in target:
                 continue
-            clean = target.split("#", 1)[0]
+            clean = target.split("#", 1)[0].split("?", 1)[0]
             if not clean:
                 continue
-            resolved = (path.parent / clean).resolve()
+            base = path.parent
+            if clean.startswith("/"):
+                base = root
+                for parent in path.parents:
+                    if parent == root:
+                        break
+                    if (parent / ".gitmodules").is_file() or (parent / ".git").exists():
+                        base = parent
+                        break
+                    if (parent / ".gitattributes").is_file() and (parent / ".github").is_dir():
+                        base = parent
+                        break
+                clean = clean.lstrip("/")
+            resolved = (base / clean).resolve()
             if not resolved.exists():
                 bad.append(f"{path.relative_to(root)} -> {target}")
     return bad

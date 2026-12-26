@@ -46,7 +46,7 @@ macOS job has not run yet, so it is not evidence (G-04).
 | Initialize flow includes the setup skill | Verified | C46: `AGENTS.md`, `README.md`, `docs/getting-started.md` and `docs/beginner-guide.md` name `setup-matt-pocock-skills`; the skill keeps `CLAUDE.md` a pointer of 20 lines or fewer |
 | Local-first init without `gh` | Verified | Temp copy with a failing `gh`: `scripts/init-repo.sh` rewrote every identity reference, exited 0 and reported labels pending; the C47 patterns found the old slug before init and none after |
 | Template creation steps removed | Verified | Temp copy: after init, `README.md`, `docs/getting-started.md` and `docs/beginner-guide.md` have clone steps, not the template button or `--template` command |
-| No template identity in a derived repository | Template checkout only | C47 fails when the old slug, title, bare name, template issue text or a self-template phrase survives. A derived gate skips C47, so the child is not checked; `scripts/init-repo.sh` does the rewrite |
+| No template identity in a derived repository | Template checkout only | C47 initializes an offline child and checks it for the old slug, title, bare name, template issue text and self-template phrases, regardless of the parent remote. |
 | Pilot start, status and resume | Verified | C48: 26 start phrases accepted, 14 normal requests rejected, a fresh child starts and records phase setup, a second start resumes, a stale file is named, an old checkpoint without the new fields stays valid, the template is refused, a lost record recovers, the grill next action asks what kind of project this is and what the user wants to make, `phase spec` is refused without a finder result, a missing source keeps phase grill, a no-confirm run copies nothing, and `--yes` installs a match and advances |
 | Pilot drift gate | Verified | C61: `tests/pilot-drift.sh` passes on a fresh tree with no Pilot record and fails on a missing phase, an extra phase, a missing trigger word, a missing Pilot entry point, a missing start-doc link and a missing manual setup path |
 | One seven-phase path | Verified | C65: `tests/path.sh` runs the README command sequence in a child repository from setup through retro; the final phase is `done` |
@@ -56,8 +56,8 @@ macOS job has not run yet, so it is not evidence (G-04).
 | One concern flow | Verified | C48: `./bin/tpl concern` records the concern, sets the phase, and prints Grill With Docs → To Spec → To Tickets → Implement → Retro in order; a fresh project finishes setup first |
 | Headless Wayland UI harness | Verified | C68: `tests/headless-wayland.sh` proves the pinned `tidynest/headless-wayland-harness` commit and MIT licence, Wayland-only setup in init, fetch/build/link, idempotence, fail-closed moved cache and bad licence, `open --headless` running `RUN_CMD` in the sandbox, virtual pointer and keyboard forwarding to `hgui`, stop and empty `RUN_CMD`. Live smoke on Wayland launched a built GTK app, reported seat capabilities 3, accepted virtual click/type/key and saved a screenshot; the host cursor and focus were not touched |
 | GitHub Actions valid | Linux verified | C12; run 48708918601 passed on Linux. The two-OS matrix is in the working tree and has not run; macOS is G-04 |
-| No container workflow | Verified | C05 |
-| No secrets in tree | Verified | C06 |
+| No container workflow | Verified | C05 checks tracked and new source files. An expanded darktable snapshot must match the pinned upstream container files byte for byte. Immage builds natively. |
+| Secret patterns in source | Verified | C06 scans tracked and new non-ignored text and prints filenames only. |
 | Default policy in every session and Ralph run | Verified | C19: policy doc names the three tools, `AGENTS.md` names it, a sandbox run captures the Ralph prompt with all three, both skills installed and pinned |
 | Ralph fails loudly | Verified | C21: three failed iterations exit 1 |
 | Bootstrap installs RTK | Verified | C24: fake install through `./bin/tpl bootstrap`, retry after the project step, foreign `rtk` left untouched, project failure still exits non-zero |
@@ -87,7 +87,7 @@ macOS job has not run yet, so it is not evidence (G-04).
 | RTK and Context Mode do not double-filter | Verified | C40: with Context Mode hooks `configured`, `scripts/rtk.sh hook` makes no `rtk init` call and prints the reason |
 | Context Mode licence and provenance | Verified | C41: Elastic-2.0 text in `licenses/`, notices name version 2.2.12 and its licence, no upstream bundle in the tree |
 | Context Mode in instructions and policy | Verified | C42: `AGENTS.md`, README, agent policy, context skill, context doc and context-manager role name the tools |
-| No machine-specific paths | Verified | C43: no `/home/ken`, `/opt/Freebuff` or `gnome-libsecret` anywhere in the tree |
+| No machine-specific paths | Verified | C43 scans tracked and new non-ignored text for `/home/ken`, `/opt/Freebuff` and `gnome-libsecret` outside the check and this description. |
 | Capability probe reports Context Mode | Verified | C44: `agent-capabilities.sh --json` carries `context_mode` with a readiness value |
 | Template flag enabled | Verified | `gh repo view --json isTemplate` returns true |
 | Public repository | Verified | `gh repo view --json visibility` returns PUBLIC |

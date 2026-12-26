@@ -9,7 +9,9 @@ from contextlib import ExitStack
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = Path("immage-Studio-main/app/src-tauri/target")
+TARGET = Path("app/src-tauri/target")
+if (ROOT / "immage-Studio-main/app").is_dir():
+    TARGET = "immage-Studio-main" / TARGET
 GIB = 1024**3
 MAX_BYTES = 12 * GIB
 MIN_FREE = 10 * GIB
