@@ -16,6 +16,11 @@ Improvements
   profile turns AgX off for Film Simulation, so the film colors do not add
   extra saturation.
 
+Bug fixes
+
+- Linux: Immage now opens the editor even if you close the launch terminal
+  while the splash screen is visible.
+
 ## 0.53.0
 
 Improvements

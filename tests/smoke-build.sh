@@ -30,6 +30,14 @@ TYPECHECK_CMD=""
 ENV
 
 ./bin/tpl build >/dev/null
+if command -v setsid >/dev/null; then
+  # WebKit helpers reset SIGHUP. They must survive the launch terminal closing.
+  export launcher_sid
+  launcher_sid=$(ps -o sid= -p "$$")
+  cat >> config/project.env <<'ENV'
+RUN_CMD='test "$(ps -o sid= -p "$$")" != "$launcher_sid" && ./build/hello'
+ENV
+fi
 out=$(./bin/tpl open)
 case "$out" in
   *"Ran to completion (exit 0)"*|*Started:*) ;;

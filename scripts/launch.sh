@@ -12,7 +12,12 @@ if [ -z "${RUN_CMD:-}" ]; then
   exit 0
 fi
 log="${TMPDIR:-/tmp}/tpl-run-$(date +%s).log"
-nohup bash -c "$RUN_CMD" >"$log" 2>&1 &
+# WebKit helpers reset SIGHUP, so detach the whole app from the terminal.
+launcher=(nohup)
+if command -v setsid >/dev/null; then
+  launcher+=(setsid)
+fi
+"${launcher[@]}" bash -c "$RUN_CMD" </dev/null >"$log" 2>&1 &
 pid=$!
 sleep 2
 if kill -0 "$pid" 2>/dev/null; then
