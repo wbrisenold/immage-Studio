@@ -113,3 +113,18 @@ system WebKitGTK dependencies when the system webview is selected.
 
 Immage is GPL-3.0-or-later. Bundled third-party content keeps its own license.
 See [license details and source availability](app/docs/credits.md#license).
+
+## Development
+
+Use the [native build guide](app/docs/dev/building.md) to build Immage Studio.
+The [engineering guide](docs/README.md) covers the repository’s agent skills,
+Context Mode and quality checks. Run `./bin/tpl check` from the repository root.
+See [Pilot](docs/agents/pilot.md) for the guided contributor workflow.
+
+## Credits and support
+
+The agent workflow includes material from the
+[engineering template](licenses/engineering-template-MIT.txt).
+For Freebuff, see [plans](https://freebuff.com/plans),
+[advertising](https://freebuff.com/advertisers) and
+[Discord](https://discord.gg/yXG3w7wxfs).
