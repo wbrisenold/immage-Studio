@@ -3,6 +3,13 @@
 The section for each version is the text of its release on GitHub, and
 what Immage's update banner shows under Release Notes.
 
+## Unreleased
+
+Bug fixes
+
+- Linux: When you start Immage with `nohup`, closing the terminal during
+  startup no longer leaves the splash screen stuck.
+
 ## 0.53.0
 
 Improvements

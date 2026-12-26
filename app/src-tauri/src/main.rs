@@ -377,6 +377,24 @@ fn places(resources: &std::path::Path, data: &std::path::Path) -> Places {
     Places { engine: std::env::var_os("DT_ENGINE_BIN").map(PathBuf::from).unwrap_or(engine), looks, models }
 }
 
+// Under nohup the GUI ignores SIGHUP, but WebKit helpers reset it. Leave
+// the launch terminal's session before spawning them. Keep normal job
+// control for foreground launches and never fork a process group leader.
+#[cfg(target_os = "linux")]
+fn detach_nohup_gui() {
+    // SAFETY: query the inherited signal disposition before starting threads.
+    unsafe {
+        let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+        if libc::sigaction(libc::SIGHUP, std::ptr::null(), action.as_mut_ptr()) == 0
+            && action.assume_init().sa_sigaction == libc::SIG_IGN
+            && libc::getpid() != libc::getpgrp()
+            && libc::setsid() == -1
+        {
+            eprintln!("Could not detach Immage: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     // the command line ends here, with no window, webview or engine
@@ -388,6 +406,8 @@ fn main() {
         }));
     }
     // before GTK and WebKit start, and before any other thread
+    #[cfg(target_os = "linux")]
+    detach_nohup_gui();
     #[cfg(target_os = "linux")]
     renderer::init(&context.config().identifier).expect("cannot select the webview renderer");
     // Tauri otherwise creates configured windows before setup. Wait until the
