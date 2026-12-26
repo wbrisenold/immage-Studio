@@ -3,8 +3,19 @@
 
 include_directories(${DARKTABLE_BINDIR})
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(referent_table "${CMAKE_CURRENT_BINARY_DIR}/referent_cube.inc")
+add_custom_command(OUTPUT "${referent_table}"
+  COMMAND "${Python3_EXECUTABLE}" "${IMMAGE_ROOT}/scripts/referent_cube.py" "${referent_table}"
+  DEPENDS "${IMMAGE_ROOT}/scripts/referent_cube.py" VERBATIM)
+add_custom_target(immage-referent DEPENDS "${referent_table}")
+add_dependencies(agx immage-referent)
+target_include_directories(agx PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(spektrafilm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
 find_package(PkgConfig REQUIRED)
 find_package(JPEG REQUIRED)
+target_link_libraries(agx JPEG::JPEG)
 find_package(ZLIB REQUIRED)
 pkg_check_modules(JSON_GLIB REQUIRED json-glib-1.0)
 

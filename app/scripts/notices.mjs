@@ -119,6 +119,9 @@ writeFileSync(out,
   + "the texts they ship follow the list.\n\n"
   + "Immporter, Immage's SD card importer\n  license: GPL-3.0-or-later, as Immage\n"
   + `  source: https://github.com/Rhettus/immporter/tree/${immporter}\n\n`
+  + "Referent viewing LUT (LogC3 to Rec.709), Cullen Kelly Color\n"
+  + "  source: https://cullenkellycolor.com/toolkit/referent\n"
+  + "  AgX · Referent Hue follows the DarkNegs output look. No endorsement is implied.\n\n"
   + index.join("\n") + "\n" + bodies.join("\n")
   + (process.platform === "linux" && existsSync(webkitNotice) ? "\n\n" + readFileSync(webkitNotice, "utf8") : ""));
 const n = groups.reduce((s, [, l]) => s + l.length, 0);

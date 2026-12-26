@@ -39,6 +39,7 @@ add to it, so they can be browsed while their drive is away.
 - [Merge bracketed photos into an HDR DNG](library.md#hdr-merge)
 - [Stitch photos into a panorama](library.md#panorama-merge)
 - [Reduce RAW noise with AI Denoise](adjustments.md#ai-denoise)
+- [Use Studio Light and other creative tools](adjustments.md#creative-tools)
 - [Place black-and-white tones with the Zone System](zone-system.md)
 - [Save and apply editing presets or film looks](presets-and-looks.md)
 - [Review, undo, or copy edits](history-and-sync.md)

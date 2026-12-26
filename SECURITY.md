@@ -4,7 +4,8 @@
 
 Please report security problems privately, through GitHub's private
 vulnerability reporting: the **Security** tab of this repository, then
-**Report a vulnerability**. Do not open a public issue for them.
+**[Report a vulnerability](https://github.com/wbrisenold/immage-Studio/security/advisories/new)**.
+Do not open a public issue for them.
 
 Say what is affected (Immage version and platform), how to reproduce it, and
 what an attacker could do with it.

@@ -1684,6 +1684,34 @@ body.dragging-photos, body.dragging-photos * { cursor: grabbing !important; user
 /* the other scopes: a vectorscope wants a squarer box */
 .histogram.scope-vectorscope canvas { height: 220px; }
 .histogram.scope-split canvas { height: 150px; }
+.histogram.scope-luma canvas { height: 150px; }
+
+.creative-tools-card .creative-tools {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+.creative-tool-grid,
+.creative-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.creative-tools-card .panel-title:not(.foldable) {
+  margin: 2px 0 -4px;
+  padding-inline: 0;
+}
+.creative-range {
+  align-items: center;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(72px, 1fr) minmax(100px, 2fr) 32px;
+}
+.creative-range output {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
 .histogram.turning.live .hist-area { cursor: grab; }
 .histogram.turning.live .hist-area:active { cursor: grabbing; }
 /* the scope chooser in the card's corner, shown on hover */

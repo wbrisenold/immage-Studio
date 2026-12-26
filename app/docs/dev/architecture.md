@@ -126,6 +126,24 @@ the window's web process,
 over the mapped file itself: WebKit stops the web process when a page is
 given memory it didn't allocate.
 
+### RAW detail before AgX
+
+[`engine/rembrandt.h`](../../../engine/rembrandt.h) ports the detail fit and
+sampling kernels from [Rembrandt](https://github.com/wbrisenold/rembrandt/tree/4e6d6a5fc6cf995f87be797fdc09d0be21d8e6c4).
+The CPU AgX path compares a reduced scene with the embedded JPEG. For CR3 it
+selects the largest complete JPEG in the first 32 MiB, falling back to
+darktable's preview if necessary. It reduces camera luminance once with
+Lanczos3 to avoid blurring the fine band during calibration. Each trial
+uses a half-level mip bias and runs through Immage’s AgX transform. The pipe
+keeps the two fitted strengths for the current image and dimensions. It applies
+the gain to linear RGB before AgX. Final export sizing and encoding stay in
+darktable. The fit needs a whole frame, so RAW AgX disables tiled and OpenCL
+processing. Other tone mappers bypass the fit.
+
+`export_preview` requests a high-quality pipe (`draft: false`) so AgX
+sees the same scene dimensions as export. Only the output is capped at
+1,400 pixels. The transient sRGB JPEG still uses quality 85.
+
 ## Front end
 
 State lives in React `useState` and refs, mostly in `App`, plus four small
@@ -291,6 +309,8 @@ and one undo after Done.
 | [localMerge.ts](../../src/localMerge.ts) | `planMerge`: which masks share instances of a `merge` module (color balance rgb, color equalizer for HSL, diffuse for Texture, denoise, chromatic aberrations for Defringe), grouped by direction or by slider and sign, whichever needs fewer; each shared instance's strength and each mask's opacity in its combined mask. Masks share only with masks of the same ranges and refinements, which the shared instance carries; an inverted mask with ranges, ranges alone and refine Contrast keep their own instances (`canMerge`). |
 | [MaskOverlay.tsx](../../src/MaskOverlay.tsx), [MasksPanel.tsx](../../src/MasksPanel.tsx), [ParametricEditor.tsx](../../src/ParametricEditor.tsx) | Drawing shapes on the photo; the Masks panel; darktable's parametric (blendif) editor. |
 | [FaceMaskCard.tsx](../../src/FaceMaskCard.tsx) | The Masks panel's Face card: parts (`FACE_PARTS`), then all or picked faces, then the button that makes the mask. Open exactly while `App.tsx`'s `maskTool` is `face`, so whatever puts a tool down closes it. `App.tsx` finds the faces with `ai_faces` when it opens, `MaskOverlay` outlines them (`faces`), and `createFaceMask` sends the picked boxes' centers to `ai_face` as `points`. |
+| [CreativeToolsPanel.tsx](../../src/CreativeToolsPanel.tsx) | The Simple-mode Creative tools card. Existing HDR Merge, Remove, Face masks, Auto Cull and AI model preferences are opened from one place; Studio Light runs the depth model, stores a depth shape as a mask, and writes local lighting controls to that mask. |
+| [studioLight.ts](../../src/studioLight.ts) | Pure Studio Light preset math. It maps preset and user controls to the local exposure, contrast, saturation, highlights and shadows values used by the generated depth mask. |
 | [spots.ts](../../src/spots.ts), [SpotOverlay.tsx](../../src/SpotOverlay.tsx), [HealPanel.tsx](../../src/HealPanel.tsx) | Heal/Clone spots, sent to darktable's retouch module. Generative removal's selection is separate from the spots: `App.tsx` keeps `removeShapes` (brush strokes, erasing strokes and AI object outlines, in the order made) as temporary state, drawn and painted through a `MaskOverlay` with its brush. It is the last of `removeSteps`, every selection so far, which Undo steps back through while a removal tool is in hand. A click on a selected object takes it out (`withoutObjectAt`) before any detection runs, and the selection is locked while its preview shows. `removalObjects` counts the objects for the panel's one action button, which goes from Remove to Save enhanced copy and ignores clicks for half a second after that change; `enhancedCopy` names the file it will write from the folder's listing. It must never become a retouch edit, because preview and Apply fill the source pixels and then render the complete edit over them: a Heal or Clone spot in the same place hides the fill. `spotsOverRemoval` finds existing spots that would, and the panel offers to delete them. `removalRaster` rasterizes the selection in shown-image coordinates only when **Remove** is chosen, and returns null when nothing is left of it; `App.tsx` owns the request, preview and retained-mask state, and `export_cmds.rs` / `engine/lama_remove.c` accept the optional gray mask. Apply sends the exact retained preview mask, not a recomputed selection. `lamaPreviewEdge` scales the preview request to the viewer's device-pixel scale (768-pixel minimum, 2048-pixel cap, never above the photo's long edge); Apply remains full-resolution. AI objects are expanded by `lamaObjectExpansion`'s validated 0.5% long-edge radius with `dilateGrayMask`'s separable max-filter so edge leftovers are not rebuilt; strokes are not, and erasing applies after the expansion. |
 | [lama_remove.c](../../../engine/lama_remove.c), [ort_lama.c](../../../engine/ort_lama.c), [export_cmds.rs](../../src-tauri/src/export_cmds.rs) | Experimental generative removal: the page sends normalized rectangles or a row-major gray mask through the typed `lama_remove` command. Rust guards the source folder, then `export_hold` flushes the open edit and snapshots its `imgid`. Only the single tagged export thread may render, run LaMa and access its model pointers; untagged requests are rejected. The session context is cached, with discovery/load only while the context is NULL; the wrapper API and environment remain process-lifetime. The fixed-shape CPU wrapper disables memory-pattern and CPU-arena retention before session creation and uses caller-owned buffers. A detached watcher records idle time through atomics and queues an uncounted static sentinel under the rank-8 pool lock; `export_run` handles it before parser dereference, without a reply or `export_jobs` change, and releases the context after 30 seconds idle on that same owner. `export_wait` drains before defensive cleanup. Diagnostics-only stderr markers record the sentinel push and float eviction for validation; they are not protocol replies. No lock covers model-file I/O. After the render releases its reader, the export owner evicts the ephemeral snapshot's FULL and F float mips before removing the snapshot, then trims ordinary job buffers. Preview returns base64 RGB for a temporary canvas and creates no retouch edit or sidecar. Apply uses the same native-baseline patch path at full resolution, then publishes a new DNG for Bayer RAW or JPEG for JPEG beside the untouched source. JPEG writes pixels first, merges EXIF through `dt_exif_write_blob`, then embeds the source ICC, avoiding an unreadable raw-TIFF APP1 marker. It imports the derivative and copies the hold-time history, masks, metadata and history-related preset flags exactly once; snapshot/current hashes report edits made during the job. Completed reply paths release the hold; a failed release or dropped command future can leave it until engine restart. |
 | [lama_baseline.c](../../../engine/lama_baseline.c), [lama_baseline.h](../../../engine/lama_baseline.h) | The shared preview/Apply native slice. It reads the source's native Bayer uint16 or JPEG grid, reprojects the shown mask through crop/rotation/orientation landmarks, converts working camera RGB and ICC input through a documented color-managed proxy, and composites only the mask into a native copy. Small RAW removals use one native-anchored square object crop with bilinear edge-replicated photo sampling, nearest mask resizing, and a crop-local mean exposure computed from unmasked surround samples and used for both proxy directions with shared per-axis scale ratios; larger RAW masks and all JPEG masks are filled in 512 px tiles with feathering; RAW tiles compute the same local exposure independently from each tile's unmasked, valid working-RGB surround, used symmetrically before camera-space accumulation. This adds one allocation-free full-tile sampling pass before each intersecting tile's inference; model calls, buffers and cancellation points are unchanged. The tiles' working size follows from the mask alone (`lama_baseline_fill_edge`), so a preview and the file saved from it get the same fill (only a thin mask over more than 8 tiles is previewed at the preview's own size, to keep it quick): a mask whose largest inscribed square is over 128 px (`LB_HOLE_MAX`) is filled on a grid reduced until it is not, at most half size, because a tile that is all hole gives the model nothing to follow and comes back gray. On that grid a mask that fits one tile with 96 px around it gets one tile centered on it instead of the fixed grid's average of overlapping fills. The crop decision is scale-independent and capped at 1024 native pixels. Rolling accumulation is capped at 128 MiB; unsupported sensors and non-JPEG LDR formats fail clearly before publication. RAW working pixels capture the committed rawprepare parameter prefix rather than module defaults. Large JPEG previews use native-orientation reduced DCT decoding and patch deltas only when the full float input would exceed 64 MiB; smaller images retain the full-resolution path. Reduction is capped at 1/2 because larger block-phase reductions failed the geometry gates. The 64 MiB value is the trigger for avoiding full-frame float input, not a cap on the reduced buffer; actual preview RSS/HWM is measured. `verify/lama-baseline.c` covers 45 color/clamp/ICC, mask, crop-bounds, geometry, tiling and preview/Apply checks; `verify/lama-fill-match.py` compares a preview's fill with the full-size one on the real model. |
@@ -1325,6 +1345,41 @@ Replies to queued commands travel on `tokio::sync::oneshot`. `PARKED` in `usb_pt
 
 ## Engine
 
+### AgX · Referent Hue
+
+`manifest.ts` maps RAW profile 17 to Blender’s controls and the Immage-only
+`base_primaries` choice 6 (Rec.2020 with Referent hue). The v8 parameter
+layout stays unchanged. The AgX extension in `patches/darktable-engine.patch`
+uses the CPU for this choice, including preview and export. Ordinary profiles
+retain their existing CPU and OpenCL paths. A stock darktable build does not
+implement choice 6.
+
+[referent.h](../../../engine/referent.h) converts scene-linear Rec.709 to
+AWG3/LogC3 EI 800, samples the 33³ cube, then decodes BT.1886. It uses the
+result’s OKLab hue with AgX’s lightness and chroma, restores AgX luminance
+and reduces chroma as needed for the output peak. The LUT never receives
+an already tone-mapped pixel. The approach follows
+[DarkNegs](https://github.com/wbrisenold/DarkNegs/blob/a4fd7e97e38aabe2ee1304c4ae1968e169258a1c/docs/referent-colours-with-agx-tone.md).
+
+The Spektrafilm film grade (`grade_on`, `grade_color`, `grade_tone`) runs
+over **AgX · Referent Hue** only (`filmGrade` in `manifest.ts`). The engine
+keeps AgX active and calls `immage_film_grade` on the AgX base and the
+Spektrafilm output. **AgX · Referent Normalized** has no grade: it turns AgX
+off under Film Simulation, because its full Referent chroma plus the film's
+colors over-saturates.
+
+[referent_cube.py](../../../scripts/referent_cube.py) verifies the SHA-256 of
+[Cullen Kelly Color’s Referent](https://cullenkellycolor.com/toolkit/referent)
+before generating the compiled table. Set `IMMAGE_REFERENT_LUT` to the
+original `Referent_LogC3_to_Rec709.cube` for an offline build. Otherwise the
+first build fetches the pinned copy from DarkNegs. Runtime needs no download.
+The CMake `agx` target depends on that table. For the local x86-64 Linux
+0.53.0 engine, [build_referent_plugin.sh](../../../scripts/build_referent_plugin.sh)
+checks LUT samples, hue, chroma and headroom with [referent.c](../../../verify/referent.c)
+and rebuilds only `libagx.so` against the matching patched sources.
+[referent.test.mjs](../../../verify/referent.test.mjs) compares native previews
+and TIFF pixels and checks reopen, paste and undo against the module parameters.
+
 The engine is a set of C files in [`engine/`](../../../engine), one per
 feature area, with `main.c` serving the requests:
 
@@ -1827,7 +1882,7 @@ whether it belongs in `COMPONENTS` ([backup.rs](../../src-tauri/src/backup.rs)).
 | [fetch_immporter.sh](../../scripts/fetch_immporter.sh), [immporter.rev](../../immporter.rev) | The importer, cloned into the gitignored `immporter/` at a pinned commit. |
 | [app/docs/](../README.md) | The user guide, for photographers. |
 | [benchmarking/README.md](../../../benchmarking/README.md) | Performance suite, results and findings. |
-| [darktable/dev-doc/](../../../darktable/dev-doc/README.md) | darktable's own developer docs: the module API, pixelpipe, introspection. Read them before changing the engine's calls into darktable. |
+| [darktable/dev-doc/](https://github.com/darktable-org/darktable/blob/f3d053079ad7634bb614d9fa5f51ea6f181600a2/dev-doc/README.md) | darktable's own developer docs: the module API, pixelpipe, introspection. Read them before changing the engine's calls into darktable. |
 
 For MinGW, `engine/CMakeLists.txt` excludes the five static OpenCV archives
 from `lib_darktable`'s automatic DLL exports. Otherwise the engine's import

@@ -1637,10 +1637,105 @@ index b92768d02c..20c006236a 100644
  
    if(tiff == NULL) return 0;
 diff --git a/src/iop/spektrafilm.c b/src/iop/spektrafilm.c
-index 6dc3283cf3..cf49ef79f6 100644
 --- a/src/iop/spektrafilm.c
 +++ b/src/iop/spektrafilm.c
-@@ -4154,6 +4154,29 @@ static void _stamp_lut_hash(dt_iop_module_t *self)
+@@ -97,7 +97,8 @@
+ #include "common/spektra_core.h"
+ #include "common/spektra_sim.h"
+
+-DT_MODULE_INTROSPECTION(3, dt_iop_spektrafilm_params_t)
++#include "film_grade.h"
++DT_MODULE_INTROSPECTION(4, dt_iop_spektrafilm_params_t)
+
+ /* Spatial-scale constants, micrometres on film unless noted (see the LUT
+    module for the full rationale; these are shared with modify_roi_in() and
+@@ -410,6 +411,9 @@
+      wide and the soft range carries the part worth dragging through */
+   float scan_black_level;      // $MIN: -0.1 $MAX: 1.0 $DEFAULT: 0.01 $DESCRIPTION: "black level"
+   float scan_white_level;      // $MIN: 0.0 $MAX: 1.0 $DEFAULT: 0.98 $DESCRIPTION: "white level"
++  gboolean grade_on;           // $DEFAULT: FALSE $DESCRIPTION: "grade over AgX"
++  float grade_color;           // $MIN: 0.f $MAX: 100.f $DEFAULT: 100.f $DESCRIPTION: "film color"
++  float grade_tone;            // $MIN: 0.f $MAX: 100.f $DEFAULT: 0.f $DESCRIPTION: "film tone"
+ } dt_iop_spektrafilm_params_t;
+
+ /* one discovered profile: stock (= file base name), display name, stage */
+@@ -921,10 +925,19 @@
+                   int32_t *new_params_size,
+                   int *new_version)
+ {
+-  if(old_version != 1 && old_version != 2) return 1;
++  if(old_version < 1 || old_version > 3) return 1;
+
+   dt_iop_spektrafilm_params_t *n = calloc(1, sizeof(dt_iop_spektrafilm_params_t));
+   if(!n) return 1;
++  n->grade_color = 100.f;
++  *new_params = n;
++  *new_params_size = sizeof(dt_iop_spektrafilm_params_t);
++  *new_version = 4;
++  if(old_version == 3)
++  {
++    memcpy(n, old_params, offsetof(dt_iop_spektrafilm_params_t, grade_on));
++    return 0;
++  }
+   const size_t head = offsetof(dt_iop_spektrafilm_params_v2_t, quality);
+   const size_t tail = offsetof(dt_iop_spektrafilm_params_v2_t, halation_on);
+   memcpy(n, old_params, head);
+@@ -955,9 +968,6 @@
+      which is why this cannot be done in the resolver */
+   if(!n->lut_hash) n->lut_hash = SF_FIRST_PUBLISHED_LUT_HASH;
+
+-  *new_params = n;
+-  *new_params_size = sizeof(dt_iop_spektrafilm_params_t);
+-  *new_version = 3;
+   return 0;
+ }
+
+@@ -1555,6 +1565,7 @@
+   dt_iop_spektrafilm_data_t *d = (dt_iop_spektrafilm_data_t *)piece->data;
+   if(!d) return;
+   d->p = *(dt_iop_spektrafilm_params_t *)p1;
++  if(d->p.grade_on) piece->process_cl_ready = FALSE;
+   /* Only the preview pipe reports status to the module banner; see the field's
+      declaration. Re-set on every commit because a pipe can be rebuilt. */
+   d->self = dt_pipe_is_preview(pipe) ? self : NULL;
+@@ -2449,6 +2460,11 @@
+
+   const dt_iop_order_iccprofile_info_t *const work_profile
+       = dt_ioppr_get_pipe_work_profile_info(piece->pipe);
++  if(d && d->p.grade_on && d->p.grade_color == 0.f && d->p.grade_tone == 0.f)
++  {
++    _passthrough(in, out, w, oh, ow, ox, oy);
++    return;
++  }
+   sf_sim_t *sim = (d && work_profile) ? _ensure_sim(d, work_profile) : NULL;
+   if(!sim)
+   {
+@@ -2838,9 +2854,10 @@
+     sf_unsharp_mask3(plane, w, h, d->p.scan_usm_sigma * preview_scale, d->p.scan_usm_amount,
+                      buf_b);
+
++  const float peak = fmaxf(1.f, piece->pipe->output_headroom);
+ #ifdef _OPENMP
+ #pragma omp parallel for default(none) shared(plane)                                              \
+-    firstprivate(out, in, w, iw, ow, oh, ox, oy, wx, wy) schedule(static) num_threads(darktable.num_openmp_threads)
++    firstprivate(out, in, w, iw, ow, oh, ox, oy, wx, wy, d, work_profile, peak) schedule(static) num_threads(darktable.num_openmp_threads)
+ #endif
+   for(int y = 0; y < oh; y++)
+     for(int x = 0; x < ow; x++)
+@@ -2852,7 +2869,11 @@
+       o[2] = pl[2];
+       /* alpha from the input ROI, where the output window sits at the
+          buffer's offset plus its origin */
+-      o[3] = in[((size_t)(y + oy + wy) * iw + (x + ox + wx)) * 4 + 3];
++      const float *base = in + ((size_t)(y + oy + wy) * iw + (x + ox + wx)) * 4;
++      o[3] = base[3];
++      if(d->p.grade_on)
++        immage_film_grade(base, o, work_profile->matrix_in[1],
++                          d->p.grade_color / 100.f, d->p.grade_tone / 100.f, peak);
+     }
+
+   dt_free_align(plane);
+@@ -4154,6 +4175,29 @@
    if(curp && unbound) p->pack_hash = curp;
  }
  
@@ -1670,7 +1765,7 @@ index 6dc3283cf3..cf49ef79f6 100644
  /* both halves of the hanatos sensitivity adaptation belong to the irradiance
     formula; sf_sim_build() does not run them for a reflectance table. Shown
     inert there rather than left live, which would offer two switches that
-@@ -5199,6 +5222,11 @@ static gboolean _presets_published(void)
+@@ -5199,6 +5243,11 @@
    return sf_fetch_pack_is_published(dir);
  }
  
@@ -1984,10 +2079,54 @@ diff --git a/src/iop/toneequal.c b/src/iop/toneequal.c
    // Update the GUI stuff
    DT_ENTER_GUI_UPDATE();
 diff --git a/src/iop/agx.c b/src/iop/agx.c
-index afc732a245..9628549843 100644
 --- a/src/iop/agx.c
 +++ b/src/iop/agx.c
-@@ -1315,31 +1315,71 @@ static void _read_exposure_params_callback(GtkWidget *widget,
+@@ -19,6 +19,7 @@
+ #include "bauhaus/bauhaus.h"
+ #include "common/colorspaces_inline_conversions.h"
+ #include "common/custom_primaries.h"
++#include "referent.h"
+ #include "common/image.h"
+ #include "common/iop_profile.h"
+ #include "common/math.h"
+@@ -92,6 +93,8 @@
+   DT_AGX_DISPLAY_P3 = 3,     // $DESCRIPTION: "Display P3"
+   DT_AGX_ADOBE_RGB = 4,      // $DESCRIPTION: "Adobe RGB (compatible)"
+   DT_AGX_SRGB = 5,           // $DESCRIPTION: "sRGB"
++  DT_AGX_REFERENT = 6,       // $DESCRIPTION: "Rec2020 · Referent Hue"
++  DT_AGX_NORMALIZED = 7,     // $DESCRIPTION: "Rec2020 · Referent Normalized"
+ } dt_iop_agx_base_primaries_t;
+
+ // Params exposed on the UI
+@@ -295,6 +298,9 @@
+   primaries_params_t primaries_params;
+   // to rebuild the curve for the output headroom, only known at process time
+   dt_iop_agx_params_t params;
++  dt_imgid_t detail_image;
++  int detail_width, detail_height;
++  double detail_boost[2];
+ } dt_iop_agx_data_t;
+
+ static void _set_scene_referred_default_params(dt_iop_agx_params_t *p);
+@@ -349,6 +355,8 @@
+       return DT_COLORSPACE_DISPLAY_P3;
+     case DT_AGX_ADOBE_RGB:
+       return DT_COLORSPACE_ADOBERGB;
++    case DT_AGX_NORMALIZED:
++    case DT_AGX_REFERENT:
+     case DT_AGX_REC2020: // Fall through
+     default:
+       return DT_COLORSPACE_LIN_REC2020; // Default/fallback
+@@ -483,6 +491,8 @@
+     case DT_AGX_WORK_PROFILE:
+       return pipe_work_profile;
+
++    case DT_AGX_NORMALIZED:
++    case DT_AGX_REFERENT:
+     case DT_AGX_REC2020:
+     case DT_AGX_DISPLAY_P3:
+     case DT_AGX_ADOBE_RGB:
+@@ -1315,31 +1325,71 @@
    }
  }
 
@@ -2080,7 +2219,7 @@ index afc732a245..9628549843 100644
 
    DT_ENTER_GUI_UPDATE();
    dt_bauhaus_slider_set(g->basic_curve_controls.curve_pivot_x,
-@@ -1355,13 +1395,9 @@ static void _apply_auto_pivot_x(dt_iop_module_t *self, const dt_iop_order_iccpro
+@@ -1355,13 +1405,9 @@
    dt_iop_agx_params_t *p = self->params;
    const dt_iop_agx_gui_data_t *g = self->gui_data;
 
@@ -2097,6 +2236,96 @@ index afc732a245..9628549843 100644
 
    // Update the slider visually
    DT_ENTER_GUI_UPDATE();
+@@ -1473,7 +1519,7 @@
+                      base_to_pipe_transposed);
+ }
+
+-void process(dt_iop_module_t *self,
++static void agx_render(dt_iop_module_t *self,
+              dt_dev_pixelpipe_iop_t *piece,
+              const void *const ivoid,
+              void *const ovoid,
+@@ -1521,6 +1567,14 @@
+   rendering_profile.nonlinearlut = FALSE; // no LUT for this linear transform
+
+   const gboolean base_working_same_profile = pipe_work_profile == base_profile;
++  const gboolean normalized = d->params.base_primaries == DT_AGX_NORMALIZED;
++  const gboolean referent = normalized || d->params.base_primaries == DT_AGX_REFERENT;
++  dt_colormatrix_t to_709, from_709;
++  if(referent)
++  {
++    dt_colormatrix_mul(to_709, pipe_work_profile->matrix_in_transposed, xyz_to_srgb_transposed);
++    dt_colormatrix_mul(from_709, sRGB_to_xyz_transposed, pipe_work_profile->matrix_out_transposed);
++  }
+   const tone_mapping_params_t tone_mapping_params = d->params.target_white_from_output
+     ? _pipe_tone_mapping_params(&d->params, piece->pipe->output_headroom)
+     : d->tone_mapping_params;
+@@ -1528,7 +1582,7 @@
+   DT_OMP_FOR()
+   for(size_t k = 0; k < 4 * n_pixels; k += 4)
+   {
+-    const float *const restrict pix_in = in + k;
++    const float *const pix_in = in + k;
+     dt_aligned_pixel_t sanitised_in = { 0.f };
+     for_each_channel(c)
+     {
+@@ -1536,7 +1590,7 @@
+       // allow about 22.5 EV above mid-gray, including out-of-gamut pixels, getting rid of NaNs
+       sanitised_in[c] = isnan(component) ? 0.f : CLAMPF(component, -1e6f, 1e6f);
+     }
+-    float *const restrict pix_out = out + k;
++    float *const pix_out = out + k;
+
+     // Convert from pipe working space to base space
+     dt_aligned_pixel_t base_rgb = { 0.f };
+@@ -1561,9 +1615,32 @@
+     // Convert from internal rendering space back to pipe working space
+     dt_apply_transposed_color_matrix(rendering_rgb, rendering_to_pipe_transposed, pix_out);
+
++    if(referent)
++    {
++      dt_aligned_pixel_t scene = { 0.f }, mapped = { 0.f };
++      dt_apply_transposed_color_matrix(sanitised_in, to_709, scene);
++      dt_apply_transposed_color_matrix(pix_out, to_709, mapped);
++      if(referent_apply(scene, mapped, fmaxf(1.f, tone_mapping_params.hdr.headroom), normalized))
++        dt_apply_transposed_color_matrix(mapped, from_709, pix_out);
++    }
++
+     // Copy over the alpha channel
+     pix_out[3] = sanitised_in[3];
+   }
++}
++
++#include "rembrandt.h"
++
++void process(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece,
++             const void *input, void *output,
++             const dt_iop_roi_t *roi_in, const dt_iop_roi_t *roi_out)
++{
++  if(piece->colors == 4 && input != output && dt_image_is_raw(&self->dev->image_storage))
++  {
++    rb_render(self, piece, input, output, roi_in, roi_out);
++    return;
++  }
++  agx_render(self, piece, input, output, roi_in, roi_out);
+ }
+
+ static gboolean _agx_draw_curve(GtkWidget *widget,
+@@ -2931,6 +3008,14 @@
+   processing_params->tone_mapping_params = _calculate_tone_mapping_params(p);
+   processing_params->primaries_params = _get_primaries_params(p);
+   processing_params->params = *p;
++  if(dt_image_is_raw(&self->dev->image_storage))
++  {
++    piece->process_tiling_ready = FALSE;
++    piece->process_cl_ready = FALSE;
++  }
++  // The standard OpenCL kernel has no Referent lookup.
++  if(p->base_primaries == DT_AGX_REFERENT || p->base_primaries == DT_AGX_NORMALIZED)
++    piece->process_cl_ready = FALSE;
+ }
+
+ void reload_defaults(dt_iop_module_t *self)
 diff --git a/src/iop/exposure.c b/src/iop/exposure.c
 index 4c8975c63d..18bf5269d3 100644
 --- a/src/iop/exposure.c

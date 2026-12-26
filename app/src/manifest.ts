@@ -837,12 +837,19 @@ const AGX_LOOK: Params = { look_brightness: 1, look_original_hue_mix_ratio: 0.6,
 const BLENDER_LOOK = { ...AGX_LOOK, curve_gamma: 2.4, curve_toe_power: 1.5, curve_shoulder_power: 1.5,
                        curve_contrast_around_pivot: 2.4535247 };
 export const AGX_PROFILE_DEFAULT = 0;
+export const AGX_REFERENT = 17;
+export const AGX_NORMALIZED = 18;
 export const LOAD_PRESET = -1;
 export const DELETE_PRESET = -2;
 export const AGX_PROFILES: UserProfile[] = [
   { value: AGX_PROFILE_DEFAULT, label: "AgX Default", params: { ...AGX_LOOK, ...BLENDER_PRIMARIES } },
   { value: 11, label: "Unmodified Primaries", params: { ...AGX_LOOK, ...UNMODIFIED_PRIMARIES } },
   { value: 12, label: "Blender", params: { ...BLENDER_LOOK, ...BLENDER_PRIMARIES } },
+  // Immage's AgX extension: Rec.2020 primaries with a scene-referred hue lookup.
+  { value: AGX_REFERENT, label: "AgX · Referent Hue",
+    params: { ...BLENDER_LOOK, ...BLENDER_PRIMARIES, base_primaries: 6 } },
+  { value: AGX_NORMALIZED, label: "AgX · Referent Normalized",
+    params: { ...BLENDER_LOOK, ...BLENDER_PRIMARIES, base_primaries: 7 } },
   // Blender's punchy look: power 1.35 as darktable's brightness, more saturation
   { value: 13, label: "Blender Punchy",
     params: { ...BLENDER_LOOK, ...BLENDER_PRIMARIES, look_brightness: 1 / 1.35 ** 2, look_saturation: 1.4 } },
@@ -905,6 +912,7 @@ export function setUserProfiles(list: UserProfile[]) {
 // Selection is shared by the viewer and new-photo defaults, including batch paste.
 export function profileSelection(value: number, toneMappable = true): Values {
   if (!toneMappable) return { profile: isColorBalanceProfile(value) ? value : 0 };
+  if (value === AGX_REFERENT || value === AGX_NORMALIZED) return { profile: value, tm_mode: TM_AGX };
   const p = value >= AGX_USER_FIRST ? AGX_PROFILES.find((p) => p.value === value)?.params : undefined;
   return p ? { profile: value, tm_mode: TM_AGX, agx_black: p.range_black_relative_ev,
     agx_white: p.range_white_relative_ev } : { profile: value };
@@ -1760,9 +1768,10 @@ export const modules: ModuleMap[] = [
   {
     op: "spektrafilm", keepOn: false,
     controls: ["sf_on", ...SF_FIELDS.map((x) => sfId(x.field))],
-    fields: SF_FIELDS.map((x) => x.field),
+    fields: ["grade_on", ...SF_FIELDS.map((x) => x.field)],
     read: (p) => ({ sf_on: 1, ...Object.fromEntries(SF_FIELDS.map((x) => [sfId(x.field), p[x.field]])) }),
-    write: (v) => Object.fromEntries(SF_FIELDS.map((x) => [x.field, v[sfId(x.field)]])),
+    write: (v) => ({ ...Object.fromEntries(SF_FIELDS.map((x) => [x.field, v[sfId(x.field)]])),
+      grade_on: filmGrade(v) ? 1 : 0 }),
     enabled: (v) => v.sf_on === 1,
   },
   // Read the pack identity even when Film Simulation is off.
@@ -1821,7 +1830,12 @@ export const CONVERSIONS: Conversion[] = [
   { flag: "sf_on", op: "spektrafilm", off: SF_OFF, unmapped: SF_OFF_UNMAPPED, choices: SF_CHOICES,
     greyed: SF_GREYED },
 ];
-export const conversionsOn = (v: Values) => CONVERSIONS.filter((c) => v[c.flag] === 1);
+export const filmGrade = (v: Values) => v.sf_on === 1 && v.profile === AGX_REFERENT
+  && v.tm_mode === TM_AGX && v.neg_on !== 1;
+const GRADE_CONVERSION: Conversion = { ...CONVERSIONS[1], off: new Set(["sigmoid"]),
+  greyed: new Set(["profile"]), choices: {} };
+export const conversionsOn = (v: Values) => filmGrade(v) ? [GRADE_CONVERSION] : CONVERSIONS.filter((c) => v[c.flag] === 1);
+export const conversionLocks = (v: Values, id: string) => conversionsOn(v).some((c) => c.greyed.has(id));
 // AgX renders: the tone mapper is AgX and no film simulation or negative
 // has turned it off, as they do (SF_OFF, NEG_OFF)
 export const agxRuns = (v: Values) => v.tm_mode === 1 && !conversionsOn(v).some((c) => c.off.has("agx"));
@@ -2335,7 +2349,7 @@ export const routedControl = (c: Control, values: Values): Control => {
 // whether a control can be edited for this photo: a converted negative or a
 // film simulation owns some, the session maps others, rawOnly ones need a raw
 export const controlUsable = (c: Control, values: Values, raw: boolean | undefined) =>
-  !((values.neg_on === 1 && NEG_GREYED.has(c.id)) || (values.sf_on === 1 && SF_GREYED.has(c.id)))
+  !conversionLocks(values, c.id)
   && mapOf.has(routedControl(c, values).id) && !(routedControl(c, values).rawOnly && !raw);
 export const mapsFor = (op: string) => modules.filter((m) => m.op === op);
 // every map a control drives: most drive one, the tone mapper's two

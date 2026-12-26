@@ -46,7 +46,7 @@ globalThis.addEventListener ??= () => {};
 globalThis.requestAnimationFrame = (f) => setTimeout(() => f(performance.now()), 0);
 globalThis.cancelAnimationFrame = clearTimeout;
 const { Session } = await import("../app/src/session.ts");
-const { SF_CHOICES } = await import("../app/src/manifest.ts");
+const { AGX_REFERENT, AGX_NORMALIZED, profileSelection, SF_CHOICES } = await import("../app/src/manifest.ts");
 const { filmChanges, filmPackValues, presetValues, SF_PACK_FIELDS, SF_PRESETS, stockHash } = await import("../app/src/spektrafilm.ts");
 const { makeClip } = await import("../app/src/CopySettings.tsx");
 const { applyClip } = await import("../app/src/batchPaste.ts");
@@ -75,6 +75,74 @@ async function ensurePack() {
   stocks = await invoke("spektra_stocks");
   return stocks.pack ? stocks : null;
 }
+
+test("Referent Hue + AgX with independent Spektrafilm color and tone", { timeout: 300000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "immage-grade-"));
+  startEngine(binary, join(dir, "runtime"));
+  try {
+    const stocks = await invoke("spektra_stocks");
+    if (!stocks.pack) return t.skip("requires the Spektrafilm data pack");
+    const path = join(dir, "grade.pfm");
+    const data = Buffer.alloc(96 * 64 * 12);
+    for (let i = 0; i < 96 * 64; i++) {
+      data.writeFloatLE(.05 + (i % 96) / 80, i * 12);
+      data.writeFloatLE(.05 + Math.floor(i / 96) / 80, i * 12 + 4);
+      data.writeFloatLE(.35, i * 12 + 8);
+    }
+    writeFileSync(path, Buffer.concat([Buffer.from("PF\n96 64\n-1.0\n"), data]));
+    const { imgid } = await request({ cmd: "open", path });
+    const reopen = async () => {
+      const s = await Session.open(path, imgid, view, () => {}, (e) => assert.fail(String(e)), true);
+      await s.settled();
+      s.endBaseline();
+      return s;
+    };
+    let s = await reopen();
+    const rgba = join(dir, "grade.rgba");
+    const render = async changes => {
+      s.setMany(Object.entries(changes));
+      await s.settled();
+      await request({ cmd: "render", width: 96, height: 64, rgba });
+      return readFileSync(rgba);
+    };
+    const state = async () => (await request({ cmd: "get", modules: {
+      agx: ["base_primaries"], spektrafilm: ["grade_on", "grade_color", "grade_tone", "film_hash"]
+    } })).modules;
+    const base = await render(profileSelection(AGX_REFERENT));
+    const color = await render({ sf_on: 1, sf_grain_on: 0, sf_film_hash: stockHash("kodak_portra_400") });
+    const m = await state();
+    assert.ok(m.agx.enabled && m.spektrafilm.enabled);
+    assert.equal(m.agx.params.base_primaries, 6);
+    assert.equal(m.spektrafilm.params.grade_on, 1);
+    assert.equal(m.spektrafilm.params.grade_color, 100);
+    assert.equal(m.spektrafilm.params.grade_tone, 0);
+    assert.ok(differs(color, base) > .5, "the stock changes colors");
+    assert.ok((await render({ sf_grade_color: 0 })).equals(base), "0/0 gives the exact AgX base");
+    const graded = await render({ sf_grade_color: 72, sf_grade_tone: 40 });
+    assert.ok(differs(graded, color) > .5);
+    const clip = makeClip(new Set(["film"]), s.values, undefined, []);
+    assert.equal(clip.values.profile, AGX_REFERENT);
+    await s.close();
+    s = await reopen();
+    assert.equal(s.values.profile, AGX_REFERENT);
+    assert.equal(s.values.sf_grade_color, 72);
+    assert.equal(s.values.sf_grade_tone, 40);
+    assert.ok((await state()).agx.enabled);
+    const out = join(dir, "grade.tif");
+    await request({ cmd: "export_hold", job: 309, imgids: [imgid] });
+    try {
+      await requestTagged({ cmd: "export", job: 309, imgid, out, format: "tiff", bpp: 16 });
+      assert.ok(readFileSync(out).length > 1024);
+    } finally {
+      await requestTagged({ cmd: "export_release", job: 309 });
+    }
+    assert.ok((await render({ sf_on: 0 })).equals(base), "turning off film keeps the base");
+    await s.close();
+  } finally {
+    await stopEngine();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("film simulation: stocks, on and back, and Export to Library", { timeout: 600000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "immage-film-"));

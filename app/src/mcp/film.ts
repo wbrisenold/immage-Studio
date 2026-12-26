@@ -8,7 +8,7 @@
 // choosing one sets more than the hash (spektrafilm.ts, filmChanges).
 import { applyClip } from "../batchPaste";
 import { commands } from "../commands";
-import { SF_CHOICES } from "../manifest";
+import { filmGrade, SF_CHOICES } from "../manifest";
 import type { Session } from "../session";
 import { autoPaper, filmChanges, filmOf, PAPER_AUTO, PAPER_SCAN, paperChanges, paperOf, presetLabel, presetValues,
          SF_PRESETS, type SfPreset, type Stock, type Stocks } from "../spektrafilm";
@@ -82,7 +82,7 @@ export async function applyFilmSimulation(ctx: Ctx, request: Request) {
   if (enabled === false) {
     if (film || paper || preset) throw new Error("enabled false turns the film simulation off; give no film, paper or preset with it");
     entries = s.values.sf_on === 1
-      ? [["sf_on", 0], ...Object.keys(SF_CHOICES).map((id): [string, number] => [id, s.neutral[id]])] : [];
+      ? [["sf_on", 0], ...Object.keys(filmGrade(s.values) ? {} : SF_CHOICES).map((id): [string, number] => [id, s.neutral[id]])] : [];
   } else {
     // the app asks the user before a film simulation replaces a conversion
     if (s.values.neg_on === 1)
@@ -98,7 +98,7 @@ export async function applyFilmSimulation(ctx: Ctx, request: Request) {
     // each choice as the panel makes it, on top of the one before
     const next: Record<string, number> = { ...s.values, sf_on: 1 };
     const add = (more: [string, number][]) => { Object.assign(next, Object.fromEntries(more)); };
-    if (s.values.sf_on !== 1) add(Object.entries(SF_CHOICES));
+    if (s.values.sf_on !== 1 && !filmGrade(next)) add(Object.entries(SF_CHOICES));
     if (p) {
       // the identity the undo step has to hold, as the panel reads it first
       await s.refreshFilmPackIdentity();

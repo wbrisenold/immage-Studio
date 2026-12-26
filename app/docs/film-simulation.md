@@ -71,6 +71,19 @@ While Film Simulation is on, Basic's **Contrast** and **Saturation** run on
 color balance rgb, and **Blacks** on exposure. **Whites** and **Profile**
 are greyed out, because they belong to the tone mapper.
 
+### Keep AgX with the film's color
+
+When the photo uses the **AgX · Referent Hue** profile, **Grade over
+Referent + AgX** in the **Convert** step keeps AgX on and blends the film's
+color and tone over it. Then **Film Color** and **Film Tone** appear in
+**Stock**. At 100% Film Color and 0% Film Tone, you see the film's colors
+with AgX's brightness and roll-off. **Film Color** at 0% and **Film Tone**
+at 0% gives the plain AgX result.
+
+The **AgX · Referent Normalized** profile does not blend the film. With
+Film Simulation on, it turns AgX off like the other profiles, because its
+full Referent colors already add too much saturation with the film's colors.
+
 ## The panel
 
 The panel is a list of numbered steps. One step is open at a time, and the

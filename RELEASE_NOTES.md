@@ -5,15 +5,36 @@ what Immage's update banner shows under Release Notes.
 
 ## Unreleased
 
+Improvements
+
+- **Export preview:** The preview now uses the same full-resolution RAW
+  detail adjustment as the exported photo. It may take longer to appear.
+- **RAW detail:** AgX uses Rembrandt’s camera matching method across export
+  formats, including JPEG and PNG. For Canon CR3 photos, Immage looks for
+  the full-size camera JPEG so a small preview won’t soften the result.
+- **AgX · Referent Hue:** Choose this RAW profile to keep Blender AgX’s
+  contrast and highlight roll-off while using the hues of Cullen Kelly
+  Color’s Referent viewing LUT. The look carries through to export.
+- **Film Simulation over Referent Hue:** With **AgX · Referent Hue**, choose
+  **Grade over Referent + AgX** to blend the film’s color and tone over AgX
+  with **Film Color** and **Film Tone**. The **AgX · Referent Normalized**
+  profile turns AgX off for Film Simulation, so the film colors do not add
+  extra saturation.
+
 Bug fixes
 
-- Linux: When you start Immage with `nohup`, closing the terminal during
-  startup no longer leaves the splash screen stuck.
+- Linux: Immage now opens the editor even if you close the launch terminal
+  while the splash screen is visible.
 
 ## 0.53.0
 
 Improvements
 
+- **Creative tools:** The **Adjustments** panel now includes **HDR**, **Remove**,
+  **Portraits**, **Pick the best**, and **On-device AI** shortcuts. **Studio
+  Light** uses the local depth model to create an editable depth mask with
+  Soft, Rembrandt, Split, Butterfly, Rim, Stage, High key, and Golden recipes,
+  plus Strength, Direction, Fill, Rim light, Backdrop, and Warmth controls.
 - **Face masks:** Mask skin, eyes, lips, hair and other parts of a face with
   **Face** in the Masks panel. Choose the parts, then every face or the ones
   you click in the photo.

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 the Immage authors
 import type { Clip } from "./CopySettings";
 import { Session, instanceKey, mapOpOf } from "./session";
-import { CONVERSIONS, routeForNegative, TM_AGX, TM_SIGMOID, TONE_MAPPER_ALL_OPS, mapOf, modules, type Turn } from "./manifest";
+import { CONVERSIONS, conversionsOn, routeForNegative, TM_AGX, TM_SIGMOID, TONE_MAPPER_ALL_OPS, mapOf, modules, type Turn } from "./manifest";
 import { filterValuesForPhoto } from "./pasteDefaults";
 import { FACE_MODEL, FACE_MODEL_MISSING, withInstalledModel, withModel } from "./aiModel";
 import { NO_REFINE, type ObjectShape, type Backdrop, type PixelRef, type Mask } from "./masks";
@@ -101,7 +101,7 @@ export function applyClip(s: Session, c: Clip, reapplyLook = false) {
   // a negative's conversion or a film simulation, pasted onto a photo
   // without it, turns off the modules it replaces that no slider covers
   const values = routeForNegative(filterValuesForPhoto(c.values, s.toneMappable, s.lensEmbedded), s.values.neg_on === 1);
-  const converts = CONVERSIONS.filter((v) => values[v.flag] === 1 && s.values[v.flag] !== 1);
+  const converts = conversionsOn({ ...s.values, ...values }).filter((v) => s.values[v.flag] !== 1);
   if (values.tm_mode === TM_AGX || values.tm_mode === TM_SIGMOID) {
     s.disableOtherToneMappers({ op: values.tm_mode === TM_AGX ? "agx" : "sigmoid", priority: 0 });
   }
@@ -317,7 +317,7 @@ export async function runPaste(targets: PasteTarget[], clip: Clip,
         await s.settled();
         if (failure) throw Error(failure);
         // a negative or a film simulation on the target keeps AgX off
-        if (c.agx && s.toneMappable && !CONVERSIONS.some(v => s.values[v.flag] === 1 && v.off.has("agx"))) {
+        if (c.agx && s.toneMappable && !conversionsOn(s.values).some(v => v.off.has("agx"))) {
           s.setFields("agx", 0, c.agx);
           await s.settled();
           if (failure) throw Error(failure);

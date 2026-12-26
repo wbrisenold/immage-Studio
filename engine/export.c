@@ -1473,7 +1473,7 @@ static gboolean _export_write(const dt_imgid_t imgid, JsonObject *req, const cha
        && dt_tag_attach(tagid, imgid, FALSE, FALSE))
       added = g_list_prepend(added, GUINT_TO_POINTER(tagid));
   }
-  // a draft (the dialog's preview) downscales right after demosaic, as the
+  // a draft downscales right after demosaic, as the
   // darkroom does; high quality runs the whole pipe at full size and
   // downscales only before the frame (imageio.c), many times the work
   const gboolean high_quality = !json_object_get_boolean_member_with_default(req, "draft", FALSE);

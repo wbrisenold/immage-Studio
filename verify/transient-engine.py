@@ -57,7 +57,10 @@ with tempfile.TemporaryDirectory(prefix='immage-output-smoke-') as tmp:
    preview=p/'preview.rgba' ;r=req({'cmd':'preview','size':64,'edits':{},'rgba':str(preview)});assert preview.stat().st_size==4*r['width']*r['height']
    if imgid is None:imgid=opened.get('id')
    assert imgid is not None,opened.keys()
-   jpeg=p/'export-preview.jpg';req({'cmd':'export','imgid':imgid,'out':str(jpeg),'format':'jpeg','quality':85,'color_space':'srgb','long_edge':64,'draft':True,'transient':True});assert jpeg.read_bytes()[:2]==b'\xff\xd8'
+   for draft in (True,False):
+    jpeg=p/f'export-preview-{draft}.jpg'
+    req({'cmd':'export','imgid':imgid,'out':str(jpeg),'format':'jpeg','quality':85,'color_space':'srgb','long_edge':64,'draft':draft,'transient':True})
+    assert jpeg.read_bytes()[:2]==b'\xff\xd8'
    req({'cmd':'quit'});child.wait(timeout=15);assert child.returncode==0
    print('Real-engine PNG open, full/drag/base sink equality, resize/cache/reuse/failure recovery, preview and JPEG export passed')
   finally:

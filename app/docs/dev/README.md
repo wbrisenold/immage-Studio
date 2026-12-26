@@ -51,7 +51,7 @@ the headless darktable engine. The photographer's guide is
   builds, moving it, and what breaks when it moves.
 - [Releasing](releasing.md): cutting a release, from the version bump to
   publishing the draft, and the updater's signing key.
-- [darktable/dev-doc/](../../../darktable/dev-doc/README.md): darktable's
+- [darktable/dev-doc/](https://github.com/darktable-org/darktable/blob/f3d053079ad7634bb614d9fa5f51ea6f181600a2/dev-doc/README.md): darktable's
   own developer docs, for anything the engine calls into darktable for.
 
 - [Building Immage](building.md): platform dependencies, local builds and packaging.

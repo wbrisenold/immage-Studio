@@ -672,6 +672,8 @@ export class Session {
   // sliders have them. one darktable set beyond its sliders is switched by
   // the panel (setModuleState)
   private conversionChanged(id: string) {
+    if ((id === "profile" || id === "tm_mode") && this.values.sf_on === 1)
+      this.dirty.add("spektrafilm");
     const conv = CONVERSIONS.find((c) => c.flag === id);
     if (!conv) return;
     // converting leaves a module that is already off alone: an entry

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 the Immage authors
 
-import { type ClipMode, type ClipShow, DEFAULT_SCOPE, HARMONIES, HARMONY_WIDTHS, type Histogram, type ScopeMode, type ScopeSettings, type VecSpace, clipColor, drawScope } from "./histogram";
+import { type ClipMode, type ClipShow, DEFAULT_SCOPE, HARMONIES, HARMONY_WIDTHS, type Histogram, type OverlayMode, type ScopeMode, type ScopeSettings, type U2WorkingSpace, type VecSpace, clipColor, drawScope } from "./histogram";
 import { type Control, controlById } from "./manifest";
 import { type Exif } from "./library";
 import { Snapshot } from "./uiUpdates";
@@ -34,9 +34,18 @@ export function loadScope(): ScopeSettings {
 export const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 export const SCOPE_MODES: [ScopeMode, string][] = [
-  ["histogram", "Histogram"], ["waveform", "Waveform"], ["parade", "RGB Parade"],
+  ["histogram", "Histogram"], ["waveform", "Waveform"], ["luma", "Luma waveform"], ["parade", "RGB Parade"],
   ["vectorscope", "Vectorscope"], ["split", "Waveform + Vectorscope"],
 ];
+const OVERLAY_MODES: [OverlayMode, string][] = [
+  ["off", "No overlay"], ["clipping", "Clipping"], ["falseColour", "False colour"],
+  ["saturation", "Saturation"], ["skin", "Skin tone"], ["neutral", "Neutral"],
+  ["u2Luminance", "U2 luminance"], ["u2Saturation", "U2 saturation"],
+  ["u2Hue", "U2 hue"], ["u2Skin", "U2 skin"], ["u2Clipping", "U2 clipping"],
+  ["u2Gamut", "U2 gamut"], ["u2Red", "U2 red"], ["u2Green", "U2 green"],
+  ["u2Blue", "U2 blue"], ["u2WarmCool", "U2 warm/cool"],
+];
+const U2_MODES = new Set<OverlayMode>(OVERLAY_MODES.slice(6).map(([mode]) => mode));
 
 // the histogram, or another of darktable's scopes chosen from the corner
 // menu. on the histogram, dragging sideways in a region moves its Basic
@@ -249,7 +258,8 @@ export function ScopeMenu({ scope: s, onChange }: {
     );
   };
   const vector = s.mode === "vectorscope" || s.mode === "split";
-  const wave = s.mode === "waveform" || s.mode === "parade" || s.mode === "split";
+  const wave = s.mode === "waveform" || s.mode === "luma" || s.mode === "parade" || s.mode === "split";
+  const overlayLabel = (mode: OverlayMode) => t(`fields.scope.overlay.${mode}`);
   return (
     <div className={`scope-menu${open ? " open" : ""}`} ref={box}>
       <button className="scope-button" title={t("fields.scope.choose")} onClick={() => setOpen(!open)}>
@@ -259,11 +269,25 @@ export function ScopeMenu({ scope: s, onChange }: {
       </button>
       {open && (
         <div className="tile-menu scope-list">
-          <span className="tool-kind">{t("fields.scope.title")}</span>
-          {SCOPE_MODES.map(([m, label]) => (
-            <button key={m} className={m === s.mode ? "on" : ""} onClick={() => onChange({ mode: m })}>{fieldText(label)}</button>
-          ))}
-          {s.mode === "histogram" && <>
+           <span className="tool-kind">{t("fields.scope.title")}</span>
+           {SCOPE_MODES.map(([m, label]) => (
+             <button key={m} className={m === s.mode ? "on" : ""} onClick={() => onChange({ mode: m })}>{fieldText(label)}</button>
+           ))}
+           <span className="tool-kind">{t("fields.scope.overlayTitle")}</span>
+           {OVERLAY_MODES.map(([mode]) => (
+             <button key={mode} className={mode === s.overlay ? "on" : ""} onClick={() => onChange({ overlay: mode })}>
+               {overlayLabel(mode)}
+             </button>
+           ))}
+           {U2_MODES.has(s.overlay) && <>
+             <span className="tool-kind">{t("fields.scope.workingSpace")}</span>
+             {seg<U2WorkingSpace>([
+               ["rec709", t("fields.scope.rec709")],
+               ["davinciWideGamut", t("fields.scope.davinciWideGamut")],
+               ["acesCct", t("fields.scope.acesCct")],
+             ], s.workingSpace, (workingSpace) => onChange({ workingSpace }))}
+           </>}
+           {s.mode === "histogram" && <>
             <span className="tool-kind">{t("fields.scope.scale")}</span>
             {seg([[false, t("fields.scope.linear")], [true, t("fields.scope.logarithmic")]], s.log, (log) => onChange({ log }))}
           </>}

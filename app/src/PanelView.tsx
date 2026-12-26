@@ -7,7 +7,7 @@ import type { Instance } from "./commands";
 import { loadPinnedModules } from "./hiddenModules";
 import type { EditMode } from "./Preferences";
 import { AdvancedToggle, advancedEdited, useAdvanced } from "./advanced";
-import { BANDS, type Control, type ControlPreset, type CurveChannel, MODULE_CHOICES, type ModuleChoice, NEG_GREYED, NON_RAW_PROFILE_GROUPS, NON_RAW_PROFILE_OPTIONS, nonTmModuleChoice, type Panel, SF_GREYED, type Section, TM_AGX, TM_NONE, type Turn, type Values, choiceCovers, choiceOn, choiceShows, controlById, controlUsable, routedControl, mapOf, mapsWith, moduleOpFor, parametricOf, pointValues, pointsOf, preferredChoice, profileLabel } from "./manifest";
+import { BANDS, type Control, type ControlPreset, type CurveChannel, MODULE_CHOICES, type ModuleChoice, conversionLocks, NON_RAW_PROFILE_GROUPS, NON_RAW_PROFILE_OPTIONS, nonTmModuleChoice, type Panel, type Section, TM_AGX, TM_NONE, type Turn, type Values, choiceCovers, choiceOn, choiceShows, controlById, controlUsable, routedControl, mapOf, mapsWith, moduleOpFor, parametricOf, pointValues, pointsOf, preferredChoice, profileLabel } from "./manifest";
 import { Collapse } from "./Collapse";
 import { PanelHead } from "./PanelCard";
 import { GroupHeading } from "./GroupHeading";
@@ -252,8 +252,7 @@ export const PanelWidget = memo(function PanelWidget({ editMode, panel: p, open,
   const showWheels = p.graph === "colorwheels" && wheels !== "sliders";
   // a converted negative has these modules off (NEG_OFF), a film
   // simulation its tone mappers (SF_OFF)
-  const negative = (c: Control) => (values.neg_on === 1 && NEG_GREYED.has(c.id))
-    || (values.sf_on === 1 && SF_GREYED.has(c.id));
+  const negative = (c: Control) => conversionLocks(values, c.id);
   // each tool with several modules carries its switch on the first of its
   // controls shown (the equalizer and the curve stand in for theirs). On
   // non-RAW / no-tone-mapper photos, AgX options leave the switch (same as masks).

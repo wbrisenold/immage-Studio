@@ -21,7 +21,7 @@ export type Histogram = {
   small: { px: Uint8ClampedArray; width: number; height: number };
 };
 
-const MAX_SAMPLES = 400_000;
+const MAX_SAMPLES = 1_048_576;
 const SMALL_SIDE = 400;
 
 // nearest-pixel copy at most SMALL_SIDE on the long side: enough for a
@@ -124,9 +124,239 @@ export function paintClipping(src: HTMLCanvasElement, dst: HTMLCanvasElement, sh
   out.putImageData(new ImageData(clippingPixels(px, show, mode), src.width, src.height), 0, 0);
 }
 
+export type OverlayMode =
+  | "off" | "clipping" | "falseColour" | "saturation" | "skin" | "neutral"
+  | "u2Luminance" | "u2Saturation" | "u2Hue" | "u2Skin" | "u2Clipping"
+  | "u2Gamut" | "u2Red" | "u2Green" | "u2Blue" | "u2WarmCool";
+export type U2WorkingSpace = "rec709" | "davinciWideGamut" | "acesCct";
+
+const REC709_TO_DWG = [
+  [0.56276746, 0.32351659, 0.11371596],
+  [0.07775464, 0.74957735, 0.17266802],
+  [0.06466920, 0.19199869, 0.74333211],
+];
+const DWG_TO_REC709 = [
+  [1.89861490, -0.79217618, -0.10643872],
+  [-0.16894879, 1.48897575, -0.32002697],
+  [-0.12153916, -0.31567585, 1.43721501],
+];
+const REC709_TO_AP1 = [
+  [0.61309740, 0.33952315, 0.04737945],
+  [0.07019372, 0.91635388, 0.01345240],
+  [0.02061559, 0.10956977, 0.86981463],
+];
+const AP1_TO_REC709 = [
+  [1.70505099, -0.62179212, -0.08325887],
+  [-0.13025642, 1.14080474, -0.01054832],
+  [-0.02400336, -0.12896898, 1.15297233],
+];
+
+const mul3 = (m: number[][], v: number[]) => m.map(row => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
+const signedPow = (v: number, p: number) => Math.sign(v) * Math.abs(v) ** p;
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+const byte = (v: number) => Math.round(clamp01(v) * 255);
+const srgbEncode = (v: number) => v <= 0.0031308 ? 12.92 * v : 1.055 * clamp01(v) ** (1 / 2.4) - 0.055;
+const smooth = (a: number, b: number, x: number) => {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+const wrappedDegrees = (v: number) => ((v + 180) % 360 + 360) % 360 - 180;
+
+function displayLuma(rgb: number[]) {
+  return (54 * byte(rgb[0]) + 183 * byte(rgb[1]) + 19 * byte(rgb[2])) >> 8;
+}
+
+function heatmap(t: number): number[] {
+  const x = clamp01(t) * 4;
+  if (x < 1) return [0, 0.1 * x, 0.75 * x];
+  if (x < 2) return [0, 0.1 + 0.6 * (x - 1), 0.75 * (2 - x)];
+  if (x < 3) return [0.9 * (x - 2), 0.7 + 0.15 * (x - 2), 0];
+  return [0.9, 0.85 * (4 - x), 0];
+}
+
+function falseColour(rgb: number[]): number[] {
+  const luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  const bands: [number, number[]][] = [
+    [0.956, [0.19, 0.01, 0.01]], [0.911, [0.26, 0.05, 0.05]],
+    [0.836, [0.33, 0.15, 0.07]], [0.728, [0.44, 0.25, 0.13]],
+    [0.596, [0.62, 0.39, 0.18]], [0.457, [0.67, 0.65, 0.22]],
+    [0.328, [0.46, 0.46, 0.46]], [0.222, [0.18, 0.40, 0.27]],
+    [0.140, [0.13, 0.29, 0.21]], [0.077, [0.05, 0.17, 0.28]],
+    [0.038, [0.05, 0.09, 0.19]], [0.019, [0.04, 0.05, 0.10]],
+    [0, [0, 0.04, 0.04]],
+  ];
+  return bands.find(([edge]) => luma >= edge)?.[1] ?? [0, 0.04, 0.04];
+}
+
+function saturationOverlay(rgb: number[]): number[] {
+  const max = Math.max(...rgb), min = Math.min(...rgb);
+  const saturation = max > 0 ? (max - min) / max : 0;
+  const bands: [number, number[]][] = [
+    [0.74, [0.30, 0.01, 0.01]], [0.62, [0.37, 0.07, 0.07]],
+    [0.50, [0.41, 0.19, 0.16]], [0.39, [0.52, 0.25, 0.22]],
+    [0.30, [0.62, 0.39, 0.18]], [0.22, [0.67, 0.65, 0.22]],
+    [0.16, [0.46, 0.46, 0.46]], [0.12, [0.18, 0.40, 0.27]],
+    [0.08, [0.13, 0.29, 0.21]], [0.05, [0.05, 0.17, 0.28]],
+    [0.03, [0.05, 0.09, 0.19]], [0.01, [0.03, 0.06, 0.12]],
+    [0, [0, 0.04, 0.04]],
+  ];
+  return bands.find(([edge]) => saturation >= edge)?.[1] ?? [0, 0.04, 0.04];
+}
+
+function skinOverlay(rgb: number[]): number[] | null {
+  const max = Math.max(...rgb), min = Math.min(...rgb), delta = max - min;
+  if (delta <= 0.0001) return null;
+  const lightness = (max + min) / 2;
+  const hue = max === rgb[0] ? 60 * (((rgb[1] - rgb[2]) / delta + 6) % 6)
+    : max === rgb[1] ? 60 * ((rgb[2] - rgb[0]) / delta + 2)
+      : 60 * ((rgb[0] - rgb[1]) / delta + 4);
+  const d = wrappedDegrees(hue - 18.7);
+  const skinRange = 2 + 0.5 * 0.4 * 18.7;
+  const deviation = 1.7 + 1 * 0.9 * 18.7;
+  let mappedHue: number, mappedSaturation: number;
+  if (Math.abs(d) < skinRange) [mappedHue, mappedSaturation] = [60, 0.9];
+  else if (d > 0 && Math.abs(d) < deviation) [mappedHue, mappedSaturation] = [140, 0.6];
+  else if (d < 0 && Math.abs(d) < deviation) [mappedHue, mappedSaturation] = [300, 0.7];
+  else return null;
+  const chroma = (1 - Math.abs(2 * lightness - 1)) * mappedSaturation;
+  const sector = mappedHue / 60, x = chroma * (1 - Math.abs((sector % 2) - 1));
+  const match = lightness - chroma / 2;
+  const vivid = Math.floor(sector) === 0 ? [chroma, x, 0]
+    : Math.floor(sector) === 1 ? [x, chroma, 0]
+      : Math.floor(sector) === 2 ? [0, chroma, x]
+        : Math.floor(sector) === 3 ? [0, x, chroma]
+          : Math.floor(sector) === 4 ? [x, 0, chroma] : [chroma, 0, x];
+  return vivid.map(v => v + match);
+}
+
+function workingEncode(rgb: number[], ws: U2WorkingSpace): number[] {
+  if (ws === "rec709") return rgb.map(v => signedPow(v, 1 / 2.4));
+  if (ws === "davinciWideGamut") return mul3(REC709_TO_DWG, rgb).map(diEncode);
+  return mul3(REC709_TO_AP1, rgb).map(cctEncode);
+}
+function workingDecode(rgb: number[], ws: U2WorkingSpace): number[] {
+  if (ws === "rec709") return rgb.map(v => signedPow(v, 2.4));
+  if (ws === "davinciWideGamut") return mul3(DWG_TO_REC709, rgb.map(diDecode));
+  return mul3(AP1_TO_REC709, rgb.map(cctDecode));
+}
+function diEncode(v: number) { return v > 0.00262409 ? (Math.log2(v + 0.0075) + 7) * 0.07329248 : v * 10.44426855; }
+function diDecode(v: number) { return v > 0.02740668 ? 2 ** (v / 0.07329248 - 7) - 0.0075 : v / 10.44426855; }
+function cctEncode(v: number) { return v > 0.0078125 ? (Math.log2(v) + 9.72) / 17.52 : 10.5402377416545 * v + 0.0729055341958355; }
+function cctDecode(v: number) { return v > 0.155251141552511 ? 2 ** (v * 17.52 - 9.72) : (v - 0.0729055341958355) / 10.5402377416545; }
+function unroll(v: number) { return v <= 0 ? v * 1.3333333 : v >= 1 ? 28 + (v - 1) * 588 : 1.4 * v / (1.05 - v); }
+function roll(v: number) { return v <= 0 ? v * 0.75 : v >= 28 ? 1 + (v - 28) / 588 : 1.05 * v / (v + 1.4); }
+function bhsIn(c: number[], ws: U2WorkingSpace) {
+  const linear = ws === "rec709" ? c.map(v => unroll(signedPow(v, 2.4)))
+    : ws === "davinciWideGamut" ? mul3(DWG_TO_REC709, c.map(diDecode)) : mul3(AP1_TO_REC709, c.map(cctDecode));
+  return linear.map(diEncode);
+}
+function bhsOut(c: number[], orig: number[], ws: U2WorkingSpace) {
+  const r = c.map((v, i) => diDecode(v + Math.min(orig[i], 0)));
+  if (ws === "rec709") return r.map(v => signedPow(roll(v), 1 / 2.4));
+  if (ws === "davinciWideGamut") return mul3(REC709_TO_DWG, r).map(diEncode);
+  return mul3(REC709_TO_AP1, r).map(cctEncode);
+}
+function luma3(v: number[]) { return 0.24 * v[0] + 0.68 * v[1] + 0.08 * v[2]; }
+function chroma3(v: number[]) {
+  const a = v[0] - 0.5 * (v[1] + v[2]), q = 0.8660254 * (v[1] - v[2]);
+  return Math.hypot(a, q);
+}
+function hue3(v: number[]) {
+  const a = v[0] - 0.5 * (v[1] + v[2]), q = 0.8660254 * (v[1] - v[2]);
+  return Math.abs(a) + Math.abs(q) < 1e-7 ? 0 : (Math.atan2(q, a) * 180 / Math.PI + 360) % 360;
+}
+function u2Pixel(mode: OverlayMode, rgb: number[], ws: U2WorkingSpace): number[] {
+  const input = workingEncode(rgb, ws), nat = bhsIn(input, ws), src = nat.map(v => Math.max(0, v));
+  const lum = luma3(src), chroma = chroma3(src), hue = hue3(src), gray = [lum, lum, lum];
+  const heat = (v: number) => heatmap(v).map(x => bhsOut([diEncode(x), diEncode(x), diEncode(x)], nat, ws)[0]);
+  let out: number[];
+  switch (mode) {
+    case "u2Luminance": out = bhsOut(gray, gray, ws); break;
+    case "u2Saturation": out = heat(chroma / 0.6); break;
+    case "u2Hue": {
+      if (chroma < 0.012) out = bhsOut([0.35, 0.35, 0.35], [0.35, 0.35, 0.35], ws);
+      else {
+        const rad = hue * Math.PI / 180, a = 0.3 * Math.cos(rad), q = 0.3 * Math.sin(rad);
+        const color = [0.4 + 2 / 3 * a, 0.4 - a / 3 + 0.5773503 * q, 0.4 - a / 3 - 0.5773503 * q];
+        const d = 0.4 - luma3(color);
+        out = bhsOut(color.map(v => v + d), color.map(v => v + d), ws);
+      }
+      break;
+    }
+    case "u2Skin": {
+      const dh = wrappedDegrees(hue - 20), w = (1 - smooth(12, 30, Math.abs(dh)))
+        * smooth(0.03, 0.09, chroma) * (1 - smooth(0.34, 0.48, chroma));
+      const gy = lum * 0.7, c = src.map(v => gy + (v - gy) * w);
+      c[0] += 0.05 * w * smooth(6, 12, -dh) - 0.01 * w * smooth(8, 14, dh);
+      c[1] += -0.04 * w * smooth(6, 12, -dh) + 0.04 * w * smooth(8, 14, dh);
+      c[2] += 0.04 * w * smooth(6, 12, -dh) - 0.05 * w * smooth(8, 14, dh);
+      out = bhsOut(c.map((v, i) => src[i] >= 0 && v < 0 ? 0 : v), nat, ws);
+      break;
+    }
+    case "u2Clipping": {
+      const hi = ws === "rec709" ? 0.995 : ws === "davinciWideGamut" ? 0.9 : 0.95;
+      const lo = ws === "acesCct" ? 0.075 : 0.004;
+      const max = Math.max(...input), min = Math.min(...input);
+      out = max >= hi ? workingEncode([0.92, 0.1, 0.1], ws)
+        : max <= lo || min < 0 ? workingEncode([0.1, 0.2, 0.85], ws) : bhsOut(gray, gray, ws);
+      break;
+    }
+    case "u2Gamut": {
+      const warning = Math.min(...nat) < 0 ? [0.9, 0.1, 0.8]
+        : Math.min(...src) < 0.02 && chroma > 0.3 ? [0.95, 0.85, 0.15] : gray;
+      out = warning === gray ? bhsOut(gray, gray, ws) : workingEncode(warning, ws);
+      break;
+    }
+    case "u2Red": out = [input[0], input[0], input[0]]; break;
+    case "u2Green": out = [input[1], input[1], input[1]]; break;
+    case "u2Blue": out = [input[2], input[2], input[2]]; break;
+    case "u2WarmCool": {
+      const warm = Math.cos((hue - 30) * Math.PI / 180), amount = smooth(0.01, 0.2, chroma);
+      const gy = clamp01(0.2 + lum * 0.9), wc = warm > 0 ? [0.95, 0.55, 0.15] : [0.1, 0.6, 0.65];
+      const k = amount * Math.abs(warm);
+      out = workingEncode(wc.map((v, i) => gy + (v - gy) * k), ws);
+      break;
+    }
+    default: out = rgb;
+  }
+  return workingDecode(out, ws).map(srgbEncode);
+}
+
+function diagnosticPixel(mode: OverlayMode, rgb: number[], ws: U2WorkingSpace): number[] | null {
+  if (mode === "off") return null;
+  if (mode.startsWith("u2")) return [...u2Pixel(mode, rgb, ws), 1];
+  if (mode === "clipping") {
+    const luma = displayLuma(rgb) / 255;
+    if (luma <= 0.05) return [12 / 255, 34 / 255, 230 / 255, 230 / 255];
+    if (luma >= 0.999 || Math.max(...rgb) >= 0.999) return [230 / 255, 18 / 255, 12 / 255, 230 / 255];
+    return null;
+  }
+  if (mode === "falseColour") return [...falseColour(rgb), 1];
+  if (mode === "saturation") return [...saturationOverlay(rgb), 1];
+  if (mode === "skin") {
+    const c = skinOverlay(rgb);
+    return c ? [...c, 1] : null;
+  }
+  const brightness = rgb.reduce((a, b) => a + b, 0) / 3;
+  return Math.abs(rgb[0] - rgb[1]) < 0.02 && Math.abs(rgb[1] - rgb[2]) < 0.02 && brightness > 0.1
+    ? [0, 230 / 255, 0, 1] : null;
+}
+
+export function diagnosticPixels(px: Uint8ClampedArray, width: number, height: number,
+                                mode: OverlayMode, workingSpace: U2WorkingSpace = "rec709"): Uint8ClampedArray<ArrayBuffer> {
+  const out = new Uint8ClampedArray(px.length) as Uint8ClampedArray<ArrayBuffer>;
+  if (mode === "off") return out;
+  for (let i = 0; i < Math.min(width * height, px.length / 4); i++) {
+    const c = diagnosticPixel(mode, [px[4 * i] / 255, px[4 * i + 1] / 255, px[4 * i + 2] / 255], workingSpace);
+    if (!c) continue;
+    out[4 * i] = byte(c[0]); out[4 * i + 1] = byte(c[1]); out[4 * i + 2] = byte(c[2]); out[4 * i + 3] = byte(c[3]);
+  }
+  return out;
+}
+
 const COLORS = ["rgba(225, 70, 70, 0.9)", "rgba(80, 200, 90, 0.9)", "rgba(80, 120, 235, 0.9)"];
 
-export type ScopeMode = "histogram" | "waveform" | "parade" | "vectorscope" | "split";
+export type ScopeMode = "histogram" | "waveform" | "luma" | "parade" | "vectorscope" | "split";
 export type VecSpace = "luv" | "jzazbz" | "ryb";
 
 // darktable's color harmonies (src/libs/scopes/vectorscope.c): each
@@ -150,6 +380,8 @@ export const HARMONY_WIDTHS: [string, number][] =
 export type ScopeSettings = {
   mode: ScopeMode;
   clipMode: ClipMode;
+  overlay: OverlayMode;
+  workingSpace: U2WorkingSpace;
   log: boolean;                // histogram scale
   vertical: boolean;           // waveform and parade orientation
   space: VecSpace;
@@ -161,7 +393,7 @@ export type ScopeSettings = {
 };
 
 export const DEFAULT_SCOPE: ScopeSettings = {
-  mode: "histogram", clipMode: "rgb", log: false, vertical: false, space: "luv", vecLog: true,
+  mode: "histogram", clipMode: "rgb", overlay: "off", workingSpace: "rec709", log: false, vertical: false, space: "luv", vecLog: true,
   harmony: 0, harmonyWidth: 0, harmonyAngle: 0, channels: [true, true, true],
 };
 
@@ -182,7 +414,8 @@ function prepare(canvas: HTMLCanvasElement) {
 export function drawScope(canvas: HTMLCanvasElement, h: Histogram | null, s: ScopeSettings) {
   const { ctx, W, H, dpr } = prepare(canvas);
   if (s.mode === "histogram") histogramInto(ctx, 0, 0, W, H, h, s);
-  else if (s.mode === "waveform" || s.mode === "parade") waveformInto(ctx, 0, 0, W, H, h, s, s.mode === "parade");
+  else if (s.mode === "waveform" || s.mode === "luma" || s.mode === "parade")
+    waveformInto(ctx, 0, 0, W, H, h, s, s.mode === "parade", s.mode === "luma");
   else if (s.mode === "vectorscope") vectorscopeInto(ctx, 0, 0, W, H, h, s, dpr);
   else {
     // darktable's split: waveform on the left, vectorscope on the right
@@ -237,7 +470,7 @@ function hlg(e: number) {
 // is at the bottom (left when vertical), white at the top (right). the
 // parade draws the three channels side by side, each in its own third
 function waveformInto(ctx: CanvasRenderingContext2D, x0: number, y0: number, W: number, H: number,
-                      h: Histogram | null, s: ScopeSettings, parade: boolean) {
+                      h: Histogram | null, s: ScopeSettings, parade: boolean, lumaOnly = false) {
   const vertical = s.vertical;
   if (h) {
     const { px, width, height } = h.small;
@@ -253,7 +486,11 @@ function waveformInto(ctx: CanvasRenderingContext2D, x0: number, y0: number, W: 
       for (let x = 0; x < width; x++) {
         const i = 4 * (y * width + x);
         const b = Math.floor((vertical ? y : x) / per) * tones;
-        counts[0][b + px[i]]++; counts[1][b + px[i + 1]]++; counts[2][b + px[i + 2]]++;
+         if (lumaOnly) {
+           counts[0][b + displayLuma([px[i] / 255, px[i + 1] / 255, px[i + 2] / 255])]++;
+         } else {
+           counts[0][b + px[i]]++; counts[1][b + px[i + 1]]++; counts[2][b + px[i + 2]]++;
+         }
       }
     }
     // darktable's brightness: a share of the tones, against the pixels
@@ -262,7 +499,7 @@ function waveformInto(ctx: CanvasRenderingContext2D, x0: number, y0: number, W: 
     const iw = vertical ? tones : bins * panels, ih = vertical ? bins * panels : tones;
     const img = new ImageData(iw, ih);
     const d = img.data;
-    const show = parade ? [true, true, true] : s.channels;
+     const show = parade ? [true, true, true] : lumaOnly ? [true, false, false] : s.channels;
     const level = (c: number, k: number) => (show[c] ? hlg(Math.min(1, scale * counts[c][k])) : 0);
     // a cell of the scope image for bin b, tone t, in panel p
     const at = (b: number, t: number, p: number) => vertical
@@ -283,7 +520,7 @@ function waveformInto(ctx: CanvasRenderingContext2D, x0: number, y0: number, W: 
             d[o + 3] = 255;
           }
         } else {
-          const r = level(0, k), g = level(1, k), bl = level(2, k);
+           const r = level(0, k), g = lumaOnly ? r : level(1, k), bl = lumaOnly ? r : level(2, k);
           if (!r && !g && !bl) continue;
           // each channel adds its own color; where they overlap the sum
           // goes toward white, as darktable's additive composite does

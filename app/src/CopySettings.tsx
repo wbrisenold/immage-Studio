@@ -5,7 +5,7 @@
 // section, kept between uses; Paste and Previous apply the same parts
 import { useEffect, useState } from "react";
 import { useDialogFocus } from "./useDialogFocus";
-import { NEG_CHOICES, NEG_ROUTED, panels, SF_CHOICES, TM_AGX, TM_SIGMOID, type Params, type Values } from "./manifest";
+import { filmGrade, NEG_CHOICES, NEG_ROUTED, panels, SF_CHOICES, TM_AGX, TM_SIGMOID, type Params, type Values } from "./manifest";
 import { isPixel, type Mask, type Shape } from "./masks";
 import type { CustomHslColor } from "./bindings";
 
@@ -106,7 +106,9 @@ export const makeClip = (on: Set<string>, values: Values, look: Clip["look"], ma
     }
     if ("whites_brilliance" in clip.values) delete clip.values.whites_brilliance;
   }
-  if (on.has(PROFILE) && "tm_mode" in values) {
+  const copyGrade = on.has("film") && filmGrade(values);
+  if (copyGrade) clip.values.profile = values.profile;
+  if ((on.has(PROFILE) || copyGrade) && "tm_mode" in values) {
     clip.values.tm_mode = values.tm_mode;
     if (values.tm_mode === TM_AGX) {
       if (agx) clip.agx = { ...agx };

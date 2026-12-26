@@ -6,7 +6,7 @@ import { type LibraryNavigation } from "./useJustifiedFilmstrip";
 import { FOLDER_PATTERN, folderPath } from "./exportTokens";
 import { FolderEdits } from "./folderEdits";
 import { useAgxProfiles } from "./agxProfiles";
-import { profileSelection, AGX_USER_FIRST, agxRuns, isAgxProfile, isColorBalanceProfile, moduleName, TM_AGX, TONE_MAPPER_ALL_OPS, TONE_MAPPER_OPS } from "./manifest";
+import { AGX_REFERENT, filmGrade, profileSelection, AGX_USER_FIRST, agxRuns, isAgxProfile, isColorBalanceProfile, moduleName, TM_AGX, TONE_MAPPER_ALL_OPS, TONE_MAPPER_OPS } from "./manifest";
 
 
 
@@ -226,6 +226,7 @@ import { isOffline, mirrorChangeTouches, type FolderSource, type MirrorChange } 
 import { isIndexed, useCatalogUi } from "./catalogUi";
 import { SectionStatus } from "./SectionStatus";
 import { RemoveButton } from "./RemoveButton";
+import { CreativeToolsPanel } from "./CreativeToolsPanel";
 
 const MAX_PREVIEW = 2560;
 
@@ -3249,6 +3250,8 @@ export default function App() {
   // while its triangle is on (or J), or while the pointer rests on it
   const clipBase = useRef<HTMLCanvasElement>(null);
   const clipSharp = useRef<HTMLCanvasElement>(null);
+  const overlayBase = useRef<HTMLCanvasElement>(null);
+  const overlaySharp = useRef<HTMLCanvasElement>(null);
   const [clipOn, setClipOn] = useState<ClipShow>({ low: false, high: false });
   const [scope, setScopeState] = useState<ScopeSettings>(loadScope);
   const setScope = useCallback((change: Partial<ScopeSettings> | ((s: ScopeSettings) => Partial<ScopeSettings>)) => setScopeState((s) => {
@@ -3258,12 +3261,21 @@ export default function App() {
   }), []);
   const [clipPeek, setClipPeek] = useState<"low" | "high" | null>(null);
   const clipShown: ClipShow = { low: clipOn.low || clipPeek === "low", high: clipOn.high || clipPeek === "high" };
+  const diagnosticOverlayShown = scope.overlay !== "off";
   const clipRef = useRef({ ...clipShown, mode: scope.clipMode });
   clipRef.current = { ...clipShown, mode: scope.clipMode };
+  const overlayRef = useRef({ mode: scope.overlay, workingSpace: scope.workingSpace });
+  overlayRef.current = { mode: scope.overlay, workingSpace: scope.workingSpace };
   const invalidateClip = (layer: "base" | "sharp") => {
     frameGenerations[layer].next();
     pixelWorker.current?.cancel(layer === "base" ? "clipBase" : "clipSharp");
     const dst = layer === "base" ? clipBase.current : clipSharp.current;
+    if (dst) dst.getContext("2d")!.clearRect(0, 0, dst.width, dst.height);
+  };
+  const invalidateOverlay = (layer: "base" | "sharp") => {
+    frameGenerations[layer].next();
+    pixelWorker.current?.cancel(layer === "base" ? "overlayBase" : "overlaySharp");
+    const dst = layer === "base" ? overlayBase.current : overlaySharp.current;
     if (dst) dst.getContext("2d")!.clearRect(0, 0, dst.width, dst.height);
   };
   const paintClip = (layer: "base" | "sharp" | "both", frame?: Frame) => {
@@ -3288,9 +3300,32 @@ export default function App() {
       });
     }
   };
+  const paintOverlay = (layer: "base" | "sharp" | "both", frame?: Frame) => {
+    const pairs: [HTMLCanvasElement | null, HTMLCanvasElement | null][] = [];
+    if (layer !== "sharp") pairs.push([baseCanvas.current, overlayBase.current]);
+    if (layer !== "base") pairs.push([canvas.current, overlaySharp.current]);
+    for (const [src, dst] of pairs) if (src && dst) {
+      const key = dst === overlayBase.current ? "overlayBase" : "overlaySharp";
+      pixelsWorker().cancel(key);
+      const sourceGeneration = dst === overlayBase.current ? frameGenerations.base : frameGenerations.sharp;
+      const generation = sourceGeneration.capture();
+      if (dst.width !== src.width || dst.height !== src.height) { dst.width = src.width; dst.height = src.height; }
+      dst.getContext("2d")!.clearRect(0, 0, dst.width, dst.height);
+      const { mode, workingSpace } = overlayRef.current;
+      const width = src.width, height = src.height, owner = session.current;
+      if (!width || !height || mode === "off") continue;
+      const pixels = frame?.pixels ?? perf.time("pixels.canvasReadback", () => src.getContext("2d")!.getImageData(0, 0, width, height).data);
+      pixelsWorker().submit(key, { kind: "diagnostic", pixels, width, height, overlay: mode, workingSpace }, result => {
+        if (session.current !== owner || !sourceGeneration.matches(generation) || src.width !== width || src.height !== height
+            || mode !== overlayRef.current.mode || workingSpace !== overlayRef.current.workingSpace) return;
+        perf.time("pixels.overlayUpload", () => dst.getContext("2d")!.putImageData(new ImageData(result as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0));
+      });
+    }
+  };
   useEffect(() => {
     paintClip("both");
-  }, [clipShown.low, clipShown.high, scope.clipMode]);
+    paintOverlay("both");
+  }, [clipShown.low, clipShown.high, scope.clipMode, scope.overlay, scope.workingSpace]);
   const baseMeta = useRef<Placed | null>(null);
   // a control in the panels, the histogram or the mask editor held down (or
   // a wheel turning one): frames are drafts until it lets go, and then one
@@ -3768,10 +3803,12 @@ export default function App() {
     const baseCompatible = !!b && b.fullWidth === f.w && b.fullHeight === f.h;
     if (bc) layerStyle(bc, "visibility", baseCompatible ? "" : "hidden");
     if (clipBase.current) layerStyle(clipBase.current, "visibility", baseCompatible ? "" : "hidden");
+    if (overlayBase.current) layerStyle(overlayBase.current, "visibility", baseCompatible ? "" : "hidden");
     if (b && bc) {
       const p = framePlace(b, z);
       placeCanvas(bc, b.width, b.height, { x: ox + p.x, y: oy + p.y, k: p.k }, dpr);
       follow(bc, clipBase.current);
+      follow(bc, overlayBase.current);
     }
     const cm = copyMeta.current, cc = copyCanvas.current;
     if (cm && cc) {
@@ -3783,6 +3820,7 @@ export default function App() {
       const p = framePlace(s, z);
       placeCanvas(sc, s.width, s.height, { x: ox + p.x, y: oy + p.y, k: p.k }, dpr);
       follow(sc, clipSharp.current);
+      follow(sc, overlaySharp.current);
     }
     const bm = beforeMeta.current, bcv = beforeCanvas.current;
     if (bm && bcv) {
@@ -3871,6 +3909,7 @@ export default function App() {
       return;
     }
     invalidateClip("sharp");
+    invalidateOverlay("sharp");
     frameGenerations.histogram.next();
     if (!gridRef.current && loupeEnabledRef.current && !f.view.draft) session.current?.requestLoupe();
     const c = canvas.current!;
@@ -3879,6 +3918,7 @@ export default function App() {
     c.dataset.renderQuality = f.view.draft ? "draft" : "final";
     perf.time("pixels.canvasUpload", () => canvasFrames.draw(c, f));
     if (clipRef.current.low || clipRef.current.high) paintClip("sharp", f);
+    if (overlayRef.current.mode !== "off") paintOverlay("sharp", f);
     full.current = { w: f.fullWidth, h: f.fullHeight };
     const scale = f.view.scale ?? f.width / f.fullWidth;
     sharpMeta.current = placed(f);
@@ -4350,7 +4390,9 @@ export default function App() {
     if (bc) {
       const changed = perf.time("pixels.canvasUpload", () => canvasFrames.draw(bc, f, canvas.current));
       if (changed) invalidateClip("base");
+      if (changed) invalidateOverlay("base");
       if (clipRef.current.low || clipRef.current.high) paintClip("base", f);
+      if (overlayRef.current.mode !== "off") paintOverlay("base", f);
       baseMeta.current = placed(f);
       if (changed) setBaseTick((t) => t + 1);
     }
@@ -6230,7 +6272,7 @@ export default function App() {
     setOpenCell(null);
     setValues({});
     resetCanvases();
-    for (const c of [canvas.current, baseCanvas.current, navThumb.current, clipBase.current, clipSharp.current]) if (c) c.width = 0;
+    for (const c of [canvas.current, baseCanvas.current, navThumb.current, clipBase.current, clipSharp.current, overlayBase.current, overlaySharp.current]) if (c) c.width = 0;
   };
 
   // Edit In: photos handed to another application (plugins.ts), which is
@@ -6908,7 +6950,7 @@ export default function App() {
   const showOpening = (id: number | null) => {
     resetCanvases();
     showHover(null, () => null, false);
-    for (const layer of [baseCanvas, clipBase, copyCanvas, clipSharp, beforeCanvas, hoverCanvas]) {
+    for (const layer of [baseCanvas, clipBase, overlayBase, copyCanvas, clipSharp, overlaySharp, beforeCanvas, hoverCanvas]) {
       if (layer.current) layer.current.width = 0;
     }
     beforeMeta.current = null;
@@ -7346,7 +7388,7 @@ export default function App() {
         setOpenCell(null);
         setValues({});
         resetCanvases();
-        for (const c of [canvas.current, baseCanvas.current, navThumb.current, clipBase.current, clipSharp.current]) if (c) c.width = 0;
+        for (const c of [canvas.current, baseCanvas.current, navThumb.current, clipBase.current, clipSharp.current, overlayBase.current, overlaySharp.current]) if (c) c.width = 0;
       }
       // named the same whether or not an older photo was open
       setStatus(t("app.status.openFailed", { filename: baseName(path), error: e }));
@@ -8403,18 +8445,19 @@ export default function App() {
   // turning a film simulation off: its tools back on the modules
   // Preferences picks
   const sfOffEntries = (s: Session): [string, number][] =>
-    [["sf_on", 0], ...Object.keys(SF_CHOICES).map((id): [string, number] => [id, s.neutral[id]])];
+    filmGrade(s.values) ? [["sf_on", 0]]
+      : [["sf_on", 0], ...Object.keys(SF_CHOICES).map((id): [string, number] => [id, s.neutral[id]])];
   const negOffEntries = (s: Session): [string, number][] =>
     [["neg_on", 0], ...Object.keys(NEG_CHOICES).map((id): [string, number] => [id, s.neutral[id]])];
   // on, with the module's defaults or a preset's settings, as one undo step
-  const sfTurnOn = async (preset?: string, swap = false) => {
+  const sfTurnOn = async (preset?: string, swap = false, grade = false) => {
     const s = session.current;
     if (!s) return;
     if (s.values.neg_on === 1 && !swap) {
       setExclusive({ title: "Film Simulation",
                      body: "Film simulation turns off this photo's negative conversion: the film is exposed from "
                        + "the photo as a positive.",
-                     go: () => { if (session.current === s) void sfTurnOn(preset, true); } });
+                     go: () => { if (session.current === s) void sfTurnOn(preset, true, grade); } });
       return;
     }
     // without a preset, the settings it had when last turned off
@@ -8424,11 +8467,14 @@ export default function App() {
       catch (e) { if (session.current === s) setStatus(t("app.status.filmDataError", { error: e })); return; }
       if (session.current !== s) return;
     }
-    const settings = p ? sfPresetValues(p) : [];
+    const grading = s.toneMappable && (grade || s.values.profile === AGX_REFERENT);
+    const settings = p ? sfPresetValues(p).filter(([id]) => !grading || !id.startsWith("sf_grade_")) : [];
+    if (grading) s.disableOtherToneMappers({ op: "agx", priority: 0 });
     changeMany([...(s.values.neg_on === 1 ? negOffEntries(s) : []), ["sf_on", 1], ...settings,
-                ...Object.entries(SF_CHOICES)], p ? `Film Simulation: ${p.name.split("|").pop()}` : "Film Simulation",
+                ...Object.entries(grading ? profileSelection(AGX_REFERENT) : SF_CHOICES)],
+                p ? `Film Simulation: ${p.name.split("|").pop()}` : "Film Simulation",
                 undefined, !!p);
-    offUnmapped(s, SF_OFF, SF_OFF_UNMAPPED);
+    if (!grading) offUnmapped(s, SF_OFF, SF_OFF_UNMAPPED);
   };
   const sfFilm = (hash: number) => {
     const s = session.current, stock = sfStocks?.stocks.find((x) => !x.printing && x.hash === hash);
@@ -9901,7 +9947,7 @@ export default function App() {
     pixelWorker.current?.dispose(); pixelWorker.current = null;
     // Crop bypass changes coordinates. Discard every old image surface before
     // asking for the replacement, including clipping.
-    for (const layer of [canvas, baseCanvas, clipSharp, clipBase, loupeCanvas]) {
+    for (const layer of [canvas, baseCanvas, clipSharp, clipBase, overlaySharp, overlayBase, loupeCanvas]) {
       const c = layer.current;
       if (c) c.getContext("2d")?.clearRect(0, 0, c.width, c.height);
     }
@@ -11969,14 +12015,16 @@ export default function App() {
                                               width: sheet.image.width + 2 * MARGIN, height: sheet.image.height + 2 * MARGIN }
                                           : { left: 0, top: 0, width: "100%", height: "100%", visibility: "hidden" })
                              : cellsPage ? { visibility: "hidden" } : undefined}>
-            <canvas ref={baseCanvas} className={`layer base${current ? "" : " empty"}`} />
-            <canvas ref={clipBase} className={`layer clip${current && (clipShown.low || clipShown.high) ? "" : " empty"}`} />
-            {/* it carries neither the Before view nor the clipping overlay */}
-            <canvas ref={copyCanvas} className={`layer copy${current && copyOn && !before && baMode === "off"
-                      && !clipShown.low && !clipShown.high ? "" : " empty"}`} />
-            <canvas ref={canvas} className={`layer sharp${current ? "" : " empty"}`} />
+             <canvas ref={baseCanvas} className={`layer base${current ? "" : " empty"}`} />
+             <canvas ref={clipBase} className={`layer clip${current && (clipShown.low || clipShown.high) ? "" : " empty"}`} />
+             <canvas ref={overlayBase} className={`layer diagnostic${current && diagnosticOverlayShown ? "" : " empty"}`} />
+             {/* it carries neither the Before view nor the diagnostic overlays */}
+             <canvas ref={copyCanvas} className={`layer copy${current && copyOn && !before && baMode === "off"
+                       && !clipShown.low && !clipShown.high && !diagnosticOverlayShown ? "" : " empty"}`} />
+             <canvas ref={canvas} className={`layer sharp${current ? "" : " empty"}`} />
 
-            <canvas ref={clipSharp} className={`layer clip${current && (clipShown.low || clipShown.high) ? "" : " empty"}`} />
+             <canvas ref={clipSharp} className={`layer clip${current && (clipShown.low || clipShown.high) ? "" : " empty"}`} />
+             <canvas ref={overlaySharp} className={`layer diagnostic${current && diagnosticOverlayShown ? "" : " empty"}`} />
             {perfHud && current && <PerfHud onClose={() => { setPerfHud(false); perf.enable(false); }} />}
             <canvas ref={hoverCanvas} className={`hover-preview${(hoverShown === "tiles" && (tilesShown || (layout.left && leftOpen.has("editingPresets") && !cropping)))
                       || (hoverShown === "panel" && rightMode === "adjust" && !cropping) ? "" : " off"}`} />
@@ -12811,6 +12859,7 @@ export default function App() {
             <FilmPanel darkroomChanged={advancedEdited(filmAdvancedIds(values), values, session.current?.neutral ?? {})} values={values} disabled={!current} on={values.sf_on === 1} stocks={sfStocks} fetch={sfFetch}
                        checking={sfChecking} onCheck={() => sfFetchAction("check")} onUpdate={() => sfFetchAction("update")}
                        onDownload={() => sfFetchAction("start")} onCancel={sfCancel} onTurnOn={() => void sfTurnOn()}
+                       onGrade={session.current?.toneMappable ? () => void sfTurnOn(undefined, false, true) : undefined}
                        onPreset={(name) => void sfTurnOn(name)} onFilm={sfFilm} onPaper={sfPaper}
                        preview={(key) => previews.current!.get(key)}
                        onWant={(keys) => { wantedTiles.current = keys; requestTiles(); }} onHover={hoverTile}
@@ -13074,6 +13123,38 @@ export default function App() {
                          session.current.bypass("colorequal", true);
                        } : undefined} /></Profiler>
           ))}
+          {rightMode === "adjust" && !cropping && editMode === "simple" && (
+            <CreativeToolsPanel
+              session={session.current}
+              disabled={!current || aiBusy || generativeBusy}
+              onRecord={record}
+              onSyncMasks={syncMasks}
+              onSelectMask={(name) => {
+                setMaskSel(name);
+                setShapeSel(0);
+              }}
+              onOpenRemove={() => showRight("heal", true)}
+              onOpenPortraits={() => {
+                showRight("masks", true);
+                setMaskTool("face");
+                setToolTarget("new");
+              }}
+              onOpenPickBest={() => window.dispatchEvent(new CustomEvent("auto-cull-open", { detail: { preset: "both" } }))}
+              onOpenHdr={() => {
+                const selected = imagesRef.current
+                  .filter((photo) => selectionRef.current.has(photo.imgid))
+                  .map(originalOf);
+                const list = hdrBrackets(selected.length ? selected : currentEntry ? [originalOf(currentEntry)] : []);
+                if (list.length > 1) setHdrMerging(list);
+                else setStatus(t("app.status.hdrNeedBrackets"));
+              }}
+              onOpenAiModels={() => {
+                setPrefsCard("ai-models");
+                setPrefsOpen("general");
+              }}
+              onStatus={setStatus}
+            />
+          )}
           {rightMode === "adjust" && !cropping && editMode === "advanced" && (
             <AdvancedGroup id={TECHNICAL_ID} title={t("app.panel.technical")} photos={shown} session={session.current} revision={historyRev} record={record} pick={pick?.group === TECHNICAL_ID ? pick : null} onPicked={searchPicked} open={openPanels.has(TECHNICAL_ID)} onToggle={(solo) => togglePanel(TECHNICAL_ID, solo)} />
           )}

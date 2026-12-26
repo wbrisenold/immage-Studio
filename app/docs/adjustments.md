@@ -36,7 +36,8 @@ Adjust mode lets you change main sliders via keyboard and mouse wheel while view
 3. Refine **Exposure**, **Highlights**, **Shadows**, **Whites**, or **Blacks**.
 4. Set **Treatment** to **B&W** for monochrome or adjust **Presets** / **Presence** for color.
 
-**Profile**: Sets the raw starting look. AgX looks (**AgX Default**, **Unmodified Primaries**, **Blender**, **Blender Punchy**, **Sigmoid-like**, **Sigmoid-like Smooth**, **Smooth**) manage tone curves and bright color rendering. Color Balance RGB looks (**Standard**, **Natural Skin**, **Vibrant Colors**, **Legacy**) add colorfulness. Non-raw files (JPEGs, TIFFs) show Color Balance RGB looks only.
+**Profile**: Sets the raw starting look. AgX looks (**AgX Default**, **Unmodified Primaries**, **Blender**, **AgX · Referent Hue**, **Blender Punchy**, **Sigmoid-like**, **Sigmoid-like Smooth**, **Smooth**) manage tone curves and bright color rendering. Color Balance RGB looks (**Standard**, **Natural Skin**, **Vibrant Colors**, **Legacy**) add colorfulness. Non-raw files (JPEGs, TIFFs) show Color Balance RGB looks only.
+- **AgX · Referent Hue**: Open a RAW photo and choose this look under **Profile**. Compare it with **Blender** to see how skin, skies and foliage change hue while highlights keep the same roll-off. The look uses Cullen Kelly Color’s Referent viewing LUT. It works offline and carries through to export. Use Immage for the same result when reopening the edit; standard darktable lacks this look.
 - **My Presets**: Your own AgX presets. A preset you save from the **AgX** module's preset menu in Advanced mode appears here automatically after you open a photo. If you change or delete that preset in Advanced mode, **My Presets** follows.
 - **Load AgX Preset**: Import custom `.dtpreset` or `.dtstyle` AgX presets from darktable or file. They also appear in the **AgX** module's preset menu in Advanced mode.
 - **Delete AgX Preset**: Remove presets you loaded with **Load AgX Preset**. Delete a preset saved in Advanced mode from the **AgX** module's preset menu.
@@ -127,6 +128,38 @@ rating. Other supported RAWs keep their separate denoised DNGs.
    original beside the DNG for this step.
 3. If denoise is the last enhancement, Immage offers to move the DNG and
    its edits to the Trash. Cancel to keep the DNG as it is.
+
+## Creative tools
+
+Use the **Creative tools** card in **Adjustments** for model-backed editing
+tools and photo selection.
+
+### Light a subject with Studio Light
+
+Create a depth-aware lighting adjustment without changing the original photo.
+
+1. Open a photo and choose **Adjustments**.
+2. In **Creative tools**, choose a **Studio Light** preset.
+3. Adjust **Strength**, **Direction**, **Fill**, **Rim light**, **Backdrop**, or
+   **Warmth**.
+4. Select **Apply Studio Light**. Immage runs the depth model on the device,
+   creates a local depth mask, and applies the light to that mask.
+
+The depth model is downloaded or repaired through the normal AI model flow.
+The mask remains editable in **Masks**, and the adjustment is saved with the
+photo edit.
+
+### Open the other model-backed tools
+
+- **HDR** opens HDR Merge for the selected RAW brackets. HDR export remains
+  available in the Export dialog.
+- **Remove** opens the Heal panel, including generative removal.
+- **Portraits** opens Face masks. Download the Faces model in **Preferences ›
+  General › AI models** before making a face mask.
+- **Pick the best** opens Auto Cull, which can score sharpness, duplicates,
+  faces, and closed eyes when the relevant models are installed.
+- **On-device AI** opens the AI model cards. Models run locally and are
+  downloaded only after the related feature is enabled.
 
 ## Lens Corrections
 

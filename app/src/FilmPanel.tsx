@@ -9,7 +9,7 @@
 // film and paper, the controls most photos need, and the rest of darktable's
 // tabs folded under Advanced follow (spektrafilm.ts)
 import { useEffect, useState } from "react";
-import type { Control } from "./manifest";
+import { AGX_REFERENT, filmGrade, type Control } from "./manifest";
 import { Chevron, Collapse } from "./Collapse";
 import { GuidedSteps, openStep, useStepOpen, type Step } from "./GuidedSteps";
 import { Tile } from "./Presets";
@@ -69,7 +69,7 @@ const groups = (stocks: Stock[], printing: boolean): [string, [string, number][]
 export const filmTileKey = (hash: number) => `film:${hash}`;
 export const paperTileKey = (film: number, pick: number) => `paper:${film}:${pick}`;
 
-export function FilmPanel({ values, disabled, on, stocks, fetch, onDownload, onCancel, onTurnOn, onPreset,
+export function FilmPanel({ values, disabled, on, stocks, fetch, onDownload, onCancel, onTurnOn, onGrade, onPreset,
                             checking, onCheck, onUpdate, onFilm, onPaper, renderControl,
                             darkroomChanged, preview, onWant, onHover }: {
   darkroomChanged: boolean;
@@ -81,7 +81,7 @@ export function FilmPanel({ values, disabled, on, stocks, fetch, onDownload, onC
   stocks: Stocks | null; fetch: FetchStatus | null;
   checking: boolean; onCheck: () => void; onUpdate: () => void;
   onDownload: () => void; onCancel: () => void;
-  onTurnOn: () => void; onPreset: (name: string) => void;
+  onTurnOn: () => void; onGrade?: () => void; onPreset: (name: string) => void;
   onFilm: (hash: number) => void; onPaper: (pick: number) => void;
   renderControl: (id: string, override?: Partial<Control>, onChange?: (v: number) => void,
                   value?: number) => React.ReactNode;
@@ -175,7 +175,9 @@ export function FilmPanel({ values, disabled, on, stocks, fetch, onDownload, onC
         <>
           <p className="note-plain">{t("fields.film.description")}</p>
           <div className="neg-step">
-            <button className="btn small primary" disabled={disabled} onClick={onTurnOn}>{t("fields.film.convertToFilm")}</button>
+            {values.profile !== AGX_REFERENT &&
+              <button className="btn small primary" disabled={disabled} onClick={onTurnOn}>{t("fields.film.convertToFilm")}</button>}
+            {onGrade && <button className="btn small" disabled={disabled} onClick={onGrade}>{t("fields.film.gradeReferent")}</button>}
           </div>
           {presetMenu}
         </>
@@ -183,6 +185,11 @@ export function FilmPanel({ values, disabled, on, stocks, fetch, onDownload, onC
     { id: "stock", title: t("fields.film.stock"), locked, lockNote, summary: `${film?.name ?? ""} · ${slide ? t("fields.film.scanned") : paperName}`,
       content: (
         <>
+          {filmGrade(values) && <>
+            <p className="note-plain">{t("fields.film.gradeHint")}</p>
+            {renderControl(id("grade_color"))}
+            {renderControl(id("grade_tone"))}
+          </>}
           {presetMenu}
           {groups(stocks.stocks, false).map(([title, list]) => (
             <div key={title}>

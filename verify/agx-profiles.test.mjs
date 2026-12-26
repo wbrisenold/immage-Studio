@@ -36,6 +36,23 @@ const { settings, ready } = await import('../app/src/settings.ts');
 await ready;
 const M = await import('../app/src/manifest.ts');
 const P = await import('../app/src/agxProfiles.ts');
+test('Referent Hue uses Blender tone, enables AgX on RAW and stays off display-referred photos', () => {
+  const byId = (id) => M.AGX_PROFILES.find(p => p.value === id);
+  assert.equal(M.profileLabel(17), 'AgX · Referent Hue');
+  assert.deepEqual(byId(17).params, { ...byId(12).params, base_primaries: 6 });
+  assert.deepEqual(M.profileSelection(17), { profile: 17, tm_mode: M.TM_AGX });
+  assert.deepEqual(M.profileSelection(17, false), { profile: 0 });
+});
+
+test('only a Referent Hue film grade keeps AgX active', () => {
+  const grade = { ...M.profileSelection(M.AGX_REFERENT), sf_on: 1 };
+  assert.equal(M.agxRuns(grade), true);
+  assert.equal(M.conversionLocks(grade, 'whites'), false);
+  assert.equal(M.agxRuns({ ...grade, neg_on: 1 }), false);
+  assert.equal(M.agxRuns({ ...grade, profile: M.AGX_NORMALIZED }), false);
+  assert.deepEqual(M.profileSelection(M.AGX_NORMALIZED, false), { profile: 0 });
+  assert.equal(M.AGX_PROFILES.find(p => p.value === M.AGX_NORMALIZED).params.base_primaries, 7);
+});
 const params = Object.fromEntries(M.AGX_FIELDS.map(f => [f, 0]));
 Object.assign(params, M.AGX_PROFILES[0].params, { look_lift: .1, look_slope: 1.1, look_brightness: 1.25,
   range_black_relative_ev: -8, range_white_relative_ev: 5, curve_pivot_x: .4,

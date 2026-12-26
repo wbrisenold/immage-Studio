@@ -8,7 +8,7 @@
 // extra module instances, one look at a time. both can be shared as files
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, FileDown, Plus, Save, Share, Trash } from "lucide-react";
-import { blacksFromLinear, controlById, isModuleSetting, panels, SF_CHOICES, type Values } from "./manifest";
+import { blacksFromLinear, controlById, filmGrade, isModuleSetting, panels, SF_CHOICES, type Values } from "./manifest";
 import { commands, type Value } from "./commands";
 import type { CustomHslColor } from "./bindings";
 import type { Frame } from "./session";
@@ -106,7 +106,7 @@ export const savePresets = (presets: Preset[]) =>
 // a preset that turns on a film simulation moves the tools it runs on to
 // the modules the film keeps, as turning it on in its panel does (App.tsx,
 // sfTurnOn): the tone mapper they would otherwise drive is off
-export const filmChoices = (v: Values): Values => (v.sf_on === 1 ? { ...SF_CHOICES } : {});
+export const filmChoices = (v: Values): Values => (v.sf_on === 1 && !filmGrade(v) ? { ...SF_CHOICES } : {});
 // a preset's values but the photo's modules: the tone mapper, which presets
 // made when it was a slider may hold. a film simulation's tools go on the
 // modules it keeps (filmChoices)

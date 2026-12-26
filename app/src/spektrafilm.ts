@@ -93,6 +93,8 @@ const bool = (field: string, label: string, note: string): SfField =>
 export const DIFFUSION_FILTERS: [string, number][] = [["Black Pro-Mist", 0], ["Glimmerglass", 1], ["Pro-Mist", 2],
                                                        ["CineBloom", 3]];
 export const SF_FIELDS: SfField[] = [
+  f("grade_color", "Film Color", 0, 100, 1, 0, "Blend the stock’s colors over Referent.", { unit: "%" }),
+  f("grade_tone", "Film Tone", 0, 100, 1, 0, "Blend film brightness and contrast over AgX.", { unit: "%" }),
   // the stocks: hashes, chosen from the pack's lists (FilmPanel.tsx)
   f("film_hash", "Film Stock", 0, 0xffffffff, 1, 0, "darktable: film stock"),
   f("paper_hash", "Print Paper", 0, 0xffffffff, 1, 0, "darktable: print paper"),
@@ -202,6 +204,7 @@ export const filmPackValues = (params: Record<string, number>): Values =>
 // here at 0. not the $DEFAULTs, which have moved on since the presets were
 // made (grain_blur_base)
 const PRESET_BASE: Record<string, number> = {
+  grade_color: 100, grade_tone: 0,
   print_contrast: 1, print_gamma_r: 1, print_gamma_g: 1, print_gamma_b: 1, grain_blur_base: 0.8,
   scan_black_level: 0.01, scan_white_level: 0.98, couplers_amount: 1, couplers_diffusion_um: 20,
   couplers_tail_um: 200, couplers_tail_weight: 0.03, couplers_inhibition_same: 1, couplers_inhibition_inter: 1,

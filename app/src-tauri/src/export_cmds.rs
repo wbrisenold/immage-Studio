@@ -1196,10 +1196,9 @@ pub(crate) async fn shared_import(app: AppHandle, state: State<'_, AppState>) ->
     Ok(SharedImport { presets, looks, failed })
 }
 
-// the Export dialog's preview: one image exported as the dialog would, as
-// a small JPEG into the runtime folder, its bytes handed back. `long_edge`
-// is the export's own, capped so the preview stays quick; the frame's pixel
-// sizes follow it, so the preview is a scaled copy of the export
+// Match export's full-resolution AgX input. Draft mode reduces the RAW
+// before camera matching and changes both the fitted gains and their radii.
+// Cap only the output sent to the dialog; frame sizes follow the export.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn export_preview(
@@ -1212,7 +1211,7 @@ pub(crate) async fn export_preview(
     let mut req = json!({
         "cmd": "export", "imgid": item.imgid, "out": out, "format": "jpeg", "quality": 85,
         "color_space": "srgb", "long_edge": options.long_edge.map_or(cap, |l| l.min(cap)),
-        "px_long_edge": options.long_edge.unwrap_or(0), "draft": true, "transient": true,
+        "px_long_edge": options.long_edge.unwrap_or(0), "draft": false, "transient": true,
     });
     if let Some(f) = &item.frame { req["frame"] = f.clone(); }
     // read while the engine is still ours, so no other preview overwrites it

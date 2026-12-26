@@ -7,6 +7,10 @@ the few parts of it darktable uses, into `build/opencv`), and the CI workflow
 machine. A release's `immage-<version>-source.tar.gz` builds the same way
 as a clone.
 
+The first build of AgX · Referent Hue needs either internet access or
+`IMMAGE_REFERENT_LUT` pointing at Cullen Kelly Color’s original
+`Referent_LogC3_to_Rec709.cube`. See [the LUT build and checksum](architecture.md#agx--referent-hue).
+
 The importer revision is pinned in `app/immporter.rev`. Its bundled SQLite
 comes through `rusqlite`; the current pin uses `rusqlite` 0.41.1 and
 `libsqlite3-sys` 0.39.1 (SQLite 3.54.1), addressing RUSTSEC-2026-0459.
