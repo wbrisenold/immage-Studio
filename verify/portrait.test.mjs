@@ -5,6 +5,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+
+test("MediaPipe loads with Tauri prototype freezing enabled", () => {
+  const file = new URL("../app/public/portrait/src/vendor/mediapipe/vision_bundle.js", import.meta.url);
+  const vision = runInNewContext(`Object.freeze(Object.prototype);\n${readFileSync(file, "utf8")}\nVision`,
+    { TextEncoder, TextDecoder });
+  assert.equal(typeof vision.FaceLandmarker.createFromOptions, "function");
+  assert.equal(typeof vision.ImageSegmenter.createFromOptions, "function");
+});
 
 const require = createRequire(new URL("../app/package.json", import.meta.url));
 const { transformSync } = await import(require.resolve("rolldown/experimental"));
