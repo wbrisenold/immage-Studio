@@ -980,6 +980,7 @@ export function CellCanvas({ loader, imgid, proof, proofKey, pixels }:
                     { loader?: ThumbLoader; imgid: number; proof: boolean; proofKey: string; pixels: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(false);
+  const [status, setStatus] = useState<string>("");
   // the engine could not make it: the library's thumbnail stands in, unproofed
   const [failed, setFailed] = useState(false);
   // the cached sizes are steps; asking in steps keeps a resize from refetching
@@ -994,7 +995,7 @@ export function CellCanvas({ loader, imgid, proof, proofKey, pixels }:
       c.getContext("2d", { willReadFrequently: true })!.drawImage(bitmap, 0, 0);
       setReady(true);
       setFailed(false);
-    }).catch((e) => { if (!stale) { console.error(`print cell thumbnail ${imgid}: ${e}`); setFailed(true); } });
+    }).catch((e) => { if (!stale) { setStatus(t("filmstrip.thumbnailError", { imgid, error: String(e) })); setFailed(true); } });
     return () => { stale = true; };
   }, [imgid, size, proofKey]);
   return <>

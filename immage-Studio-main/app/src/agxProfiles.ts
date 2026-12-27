@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 the Immage authors
 
+import { t } from "./i18n";
 import { commands, type FoundPreset } from "./commands";
 import { useSyncExternalStore } from "react";
 import { loadNewPhotosProfile, storeNewPhotosProfile } from "./profileDefault";
 import { AGX_FIELDS, AGX_PROFILE_DEFAULT, AGX_USER_FIRST, PROFILE_OPTIONS, setUserProfiles, type UserProfile } from "./manifest";
+let setStatus: (s: string) => void = () => {};
+export function setStatusHandler(fn: (s: string) => void) { setStatus = fn; }
+export { setStatus };
 
 // the Profile menu's My Presets group (manifest.ts, setUserProfiles), kept in
 // agx-profiles.json: AgX presets loaded from darktable or a file, and those
@@ -60,7 +64,7 @@ export async function loadAgxProfiles(): Promise<void> {
       throw new Error("Invalid saved AgX presets");
     profiles = saved;
     loadError = undefined;
-  } catch (e) { loadError = e; console.error("AgX presets:", e); profiles = []; }
+  } catch (e) { loadError = e; setStatus(t("agx.presetsLoadFailed", { error: String(e) })); profiles = []; }
   publish();
 }
 

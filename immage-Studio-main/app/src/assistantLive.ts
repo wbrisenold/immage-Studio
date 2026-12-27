@@ -21,6 +21,9 @@ import { listen } from "@tauri-apps/api/event";
 import { commands } from "./commands";
 import { t } from "./i18n";
 import type { Session } from "./session";
+let setStatus: (s: string) => void = () => {};
+export function setStatusHandler(fn: (s: string) => void) { setStatus = fn; }
+export { setStatus };
 import { stepName } from "./HistoryPanel";
 import { fieldText } from "./fieldText";
 import { LAYOUTS } from "./advancedLayout";
@@ -309,7 +312,7 @@ export function makeHost<Step>(bridge: () => Bridge<Step>, io: Io,
     if (tool === "photo_info" && reason === "noPhoto") return ok({ open: false });
     setWaiting(reason === "userAuto");
     if (reason) {
-      console.warn(`assistant: ${tool} refused: ${reason}`);
+      setStatus(t("assistant.toolRefused", { tool, reason: String(reason) }));
       return fail(REFUSALS[reason]);
     }
     if (tool === "photo_info") return readOnly(run, b, s!, (ctx) => describe(ctx));
@@ -437,7 +440,7 @@ export function makeHost<Step>(bridge: () => Bridge<Step>, io: Io,
     } catch (e) {
       stop = e instanceof Stopped ? e : step === null ? null : await stopBehind(check);
       if (stop) {
-        console.warn(`assistant: ${tool} stopped: ${stop.reason}`);
+        setStatus(t("assistant.toolStopped", { tool, reason: String(stop.reason) }));
         if (stop.reason === "userAuto") setWaiting(true);
       } else {
         failure = e;
@@ -514,7 +517,7 @@ type CallEvent = { id: number; tool: string; args?: unknown };
  */
 export function startAssistantLive<Step>(bridge: () => Bridge<Step>): () => void {
   const host = makeHost(bridge, {
-    reply: (id, reply) => { void commands.assistantReply(id, reply as never).catch((e) => console.warn("assistant: reply failed", e)); },
+    reply: (id, reply) => { void commands.assistantReply(id, reply as never).catch((e) => setStatus(t("assistant.replyFailed", { error: String(e) }))); },
   });
   let gone = false, ready = false;
   const offs = [
@@ -531,7 +534,7 @@ export function startAssistantLive<Step>(bridge: () => Bridge<Step>): () => void
     if (gone) return;
     ready = true;
     return commands.assistantReady(true);
-  }).catch((e) => console.warn("assistant: listeners failed", e));
+  }).catch((e) => setStatus(t("assistant.listenersFailed", { error: String(e) })));
   return () => {
     gone = true;
     host.dispose();

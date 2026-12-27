@@ -225,7 +225,7 @@ export function OmPreview({ camera, disabled, recoveryCheck, capturing, reviewSe
   useEffect(() => {
     if (camera.driver === "Gphoto") return;
     let stale = false;
-    void commands.cameraCapabilities(camera).then(c => { if (!stale) setCaps(c); }, console.warn);
+    void commands.cameraCapabilities(camera).then(c => { if (!stale) setCaps(c); }, (e) => setStatus(t("camera.capsError", { error: String(e) })));
     return () => { stale = true; };
   }, [camera]);
   const [checking, setChecking] = useState(true);
@@ -274,7 +274,7 @@ export function OmPreview({ camera, disabled, recoveryCheck, capturing, reviewSe
       runAbort.current?.abort();
       if (settingsTimer.current !== null) window.clearTimeout(settingsTimer.current);
       channelToken.current++;
-      if (session.current !== null) void commands.cameraPreviewStop(session.current).catch(console.warn);
+      if (session.current !== null) void commands.cameraPreviewStop(session.current).catch((e) => setStatus(t("camera.previewStopError", { error: String(e) })));
       if (url.current) URL.revokeObjectURL(url.current);
     };
   }, []);
@@ -343,7 +343,7 @@ export function OmPreview({ camera, disabled, recoveryCheck, capturing, reviewSe
             if (!isActive()) return;
             if (++failures >= 3) {
               setStatus("stopping");
-              void commands.cameraPreviewStop(previewId).catch(console.warn);
+              void commands.cameraPreviewStop(previewId).catch((e) => setStatus(t("camera.previewStopError", { error: String(e) })));
             }
             break;
           }

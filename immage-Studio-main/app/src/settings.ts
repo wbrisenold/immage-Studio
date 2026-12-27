@@ -10,7 +10,11 @@
 // No top-level await here: pixelWorker's bundle reaches this module through
 // perf.ts, and worker bundles cannot hold one. In a worker invoke is missing,
 // so the map stays empty, as localStorage was missing there before.
+import { t } from "./i18n";
 import { commands } from "./commands";
+let setStatus: (s: string) => void = () => {};
+export function setStatusHandler(fn: (s: string) => void) { setStatus = fn; }
+export { setStatus };
 
 // keys Rust owns: it writes them, the page only reads
 const NATIVE_PREFIX = "native.";
@@ -52,7 +56,7 @@ function send(): Promise<void> {
       // keep the changes for the next flush, unless a newer write replaced them
       for (const [k, v] of batch) if (!pending.has(k)) pending.set(k, v);
       timer ??= setTimeout(() => { void flush(); }, DELAY_MS * 8);
-      if (!warned) { warned = true; console.warn("settings: could not save, will retry", e); }
+      if (!warned) { warned = true; setStatus(t("settings.saveFailed", { error: String(e) })); }
     }
   });
   return sending;
