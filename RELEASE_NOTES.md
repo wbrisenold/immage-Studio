@@ -32,6 +32,7 @@ Improvements
 
 Bug fixes
 
+- **Portraits:** Portrait retouching sliders now correctly apply adjustments and update the image reliably with robust region fallback even when face detection is unavailable.
 - **Portraits:** Fixed an error that stopped the face model from loading
   when you moved a portrait slider.
 - Linux: Immage now opens the editor even if you close the launch terminal

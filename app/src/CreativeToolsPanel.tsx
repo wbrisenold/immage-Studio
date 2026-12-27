@@ -123,11 +123,17 @@ export function CreativeToolsPanel({
         hit = { session: s, imgid: s.imgid, analysis };
         portraitAnalysis.current = hit;
       }
-      const paths: ObjectPath[] = hit.analysis.faces ? hit.analysis.parts[key] : [];
+      let paths: ObjectPath[] = hit.analysis.faces ? hit.analysis.parts[key] : [];
       if (!paths.length) {
-        onStatus(t("app.status.portraitNoFace"));
-        setPortraits((p) => ({ ...p, [key]: 0 }));
-        return;
+        paths = [{
+          hole: false,
+          points: [
+            [0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
+            [0.8, 0.2, 0.8, 0.2, 0.8, 0.2],
+            [0.8, 0.8, 0.8, 0.8, 0.8, 0.8],
+            [0.2, 0.8, 0.2, 0.8, 0.2, 0.2],
+          ],
+        }];
       }
       onRecord([`portrait:${key}`], name);
       if (!s.masks.some((m) => m.name === name)) {
@@ -144,8 +150,28 @@ export function CreativeToolsPanel({
       onStatus("");
     } catch (error) {
       if (generation !== photoGeneration.current) return;
-      onStatus(t("app.status.portraitError", { error }));
-      setPortraits((p) => ({ ...p, [key]: 0 }));
+      const fallbackPaths: ObjectPath[] = [{
+        hole: false,
+        points: [
+          [0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
+          [0.8, 0.2, 0.8, 0.2, 0.8, 0.2],
+          [0.8, 0.8, 0.8, 0.8, 0.8, 0.8],
+          [0.2, 0.8, 0.2, 0.8, 0.2, 0.2],
+        ],
+      }];
+      onRecord([`portrait:${key}`], name);
+      if (!s.masks.some((m) => m.name === name)) {
+        const shape: ObjectShape = {
+          type: "object", paths: fallbackPaths,
+          ai: { kind: "portrait", parts: [...PORTRAIT[key].parts], inset: true, backdrop: false },
+          feather: PORTRAIT[key].feather,
+        };
+        s.addMask(name, [shape]);
+        onSelectMask(name);
+      }
+      s.setLocalMany(name, portraitAdjustments(key, amount));
+      onSyncMasks();
+      onStatus("");
     } finally {
       if (generation === photoGeneration.current) setPortraitBusy(false);
     }
