@@ -81,10 +81,10 @@ export function paperChanges(stocks: Stock[], v: Values, pick: number): [string,
 
 // a param as a control: sf_<field>. the range is darktable's soft range,
 // where it has one, with values past it kept (readsPast); `bool` a switch,
-// `menu` one of the diffusion filters
+// `menu` lists the available choices
 export type SfField = {
   field: string; label: string; min: number; max: number; step: number; digits: number;
-  unit?: string; signed?: boolean; bool?: boolean; menu?: boolean; soft?: boolean; note: string;
+  unit?: string; signed?: boolean; bool?: boolean; menu?: [string, number][]; soft?: boolean; note: string;
 };
 const f = (field: string, label: string, min: number, max: number, step: number, digits: number, note: string,
            extra: Partial<SfField> = {}): SfField => ({ field, label, min, max, step, digits, note, ...extra });
@@ -95,7 +95,11 @@ export const DIFFUSION_FILTERS: [string, number][] = [["Black Pro-Mist", 0], ["G
 export const SF_FIELDS: SfField[] = [
   f("grade_color", "Film Color", 0, 100, 1, 0, "Blend the stock’s colors over Referent.", { unit: "%" }),
   f("grade_tone", "Film Tone", 0, 100, 1, 0, "Blend film brightness and contrast over AgX.", { unit: "%" }),
-  f("u4_amount", "U4 Gamut Compression", 0, 1, .01, 2, "Increase to compress highly saturated colors. Zero disables U4."),
+  f("u4_amount", "Rec.709 Gamut Compression", 0, 1, .01, 2, "Raise to soften extreme colors such as neon lights. Zero turns this adjustment off."),
+  bool("expand_on", "Enable Expand", "Remap black and white points after the film look."),
+  f("expand_black", "Black Point", -20, 30, .1, 1, "", { unit: "%" }),
+  f("expand_white", "White Point", 30, 120, .1, 1, "", { unit: "%" }),
+  f("expand_mode", "Color Mode", 0, 1, 1, 0, "", { menu: [["Luminance", 0], ["RGB", 1]] }),
   // the stocks: hashes, chosen from the pack's lists (FilmPanel.tsx)
   f("film_hash", "Film Stock", 0, 0xffffffff, 1, 0, "darktable: film stock"),
   f("paper_hash", "Print Paper", 0, 0xffffffff, 1, 0, "darktable: print paper"),
@@ -121,7 +125,7 @@ export const SF_FIELDS: SfField[] = [
   f("couplers_tail_um", "Spread Tail", 0, 400, 1, 0, "darktable: spread tail", { unit: " µm" }),
   f("couplers_tail_weight", "Tail Weight", 0, 1, 0.01, 2, "darktable: tail weight"),
   bool("diffusion_on", "Diffusion Filter", "a diffusion filter on the camera's lens (darktable: enable diffusion filter)"),
-  f("diffusion_filter_family", "Filter Type", 0, 3, 1, 0, "darktable: diffusion filter type", { menu: true }),
+  f("diffusion_filter_family", "Filter Type", 0, 3, 1, 0, "darktable: diffusion filter type", { menu: DIFFUSION_FILTERS }),
   f("diffusion_strength", "Diffusion Strength", 0, 2, 0.001, 3, "darktable: diffusion strength"),
   f("diffusion_scale", "Diffusion Size", 0.2, 4, 0.01, 2, "darktable: diffusion size"),
   f("diffusion_warmth", "Halo Warmth", -1.5, 1.5, 0.01, 2, "darktable: diffusion halo warmth", { signed: true }),
@@ -151,7 +155,7 @@ export const SF_FIELDS: SfField[] = [
     { unit: " CC", signed: true }),
   bool("print_diffusion_on", "Print Diffusion", "a diffusion filter on the enlarger (darktable: enable print diffusion)"),
   f("print_diffusion_filter_family", "Print Filter Type", 0, 3, 1, 0, "darktable: print diffusion filter type",
-    { menu: true }),
+    { menu: DIFFUSION_FILTERS }),
   f("print_diffusion_strength", "Print Diffusion Strength", 0, 2, 0.001, 3, "darktable: print diffusion strength"),
   f("print_diffusion_scale", "Print Diffusion Size", 0.2, 4, 0.01, 2, "darktable: print diffusion size"),
   f("print_diffusion_warmth", "Print Halo Warmth", -1.5, 1.5, 0.01, 2, "darktable: print diffusion halo warmth",
@@ -205,7 +209,7 @@ export const filmPackValues = (params: Record<string, number>): Values =>
 // here at 0. not the $DEFAULTs, which have moved on since the presets were
 // made (grain_blur_base)
 const PRESET_BASE: Record<string, number> = {
-  grade_color: 100, grade_tone: 0,
+  grade_color: 100, grade_tone: 0, expand_white: 100,
   print_contrast: 1, print_gamma_r: 1, print_gamma_g: 1, print_gamma_b: 1, grain_blur_base: 0.8,
   scan_black_level: 0.01, scan_white_level: 0.98, couplers_amount: 1, couplers_diffusion_um: 20,
   couplers_tail_um: 200, couplers_tail_weight: 0.03, couplers_inhibition_same: 1, couplers_inhibition_inter: 1,

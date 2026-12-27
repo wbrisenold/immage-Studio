@@ -1,5 +1,13 @@
 # Architecture
 
+## Film Expand
+
+Creative tools writes Expand settings to Spektrafilm v6. The CPU output
+pass runs `immage_expand` in `engine/film_grade.h` after grading and Rec.709 gamut compression.
+It remaps display-encoded sRGB by luminance or by channel, then returns to
+the working space. Older edits migrate with Expand disabled and endpoints
+of 0 and 100. Neutral settings skip the color conversion.
+
 ## Portrait retouching
 
 `CreativeToolsPanel.tsx` passes a session preview to `portraitModel.ts`,

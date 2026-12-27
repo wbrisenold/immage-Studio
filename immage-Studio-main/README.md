@@ -30,11 +30,14 @@ and Linux. **All builds are alpha; bugs are expected.**
 
 <a href="app/docs/images/workspace.png"><img src="app/docs/images/workspace.png" width="960" alt="Immage editing a photo"></a>
 
-| [Portrait retouching](app/docs/adjustments.md#retouch-a-portrait) | [U4 gamut compression](app/docs/film-simulation.md#soften-extreme-colors) |
+| [Portrait retouching](app/docs/adjustments.md#retouch-a-portrait) | [Rec.709 gamut compression](app/docs/film-simulation.md#soften-extreme-colors) |
 | --- | --- |
-| [![Eye and teeth adjustments](app/docs/images/portrait-retouch.png)](app/docs/images/portrait-retouch.png) | [![U4 in Film simulation](app/docs/images/u4-gamut.png)](app/docs/images/u4-gamut.png) |
+| [![Eye and teeth adjustments](app/docs/images/portrait-retouch.png)](app/docs/images/portrait-retouch.png) | [![Gamut compression and Expand in Creative tools](app/docs/images/rec709-gamut.png)](app/docs/images/rec709-gamut.png) |
 
 Photo: NASA, astronaut Eileen Collins.
+
+[Expand](app/docs/film-simulation.md#set-black-and-white-points-after-the-film-look)
+adjusts black and white points after the film look in Luminance or RGB mode.
 
 ## What you can do
 
@@ -115,6 +118,15 @@ system WebKitGTK dependencies when the system webview is selected.
 - [Design system](design-system/index.html): offline component examples and theme previews.
 - [Developer docs](app/docs/dev/README.md): building, architecture and contributing to the code.
 - [Credits and licenses](app/docs/credits.md): projects, AI models and map attribution.
+
+## Color tool credits
+
+The diagnostic overlays and Rec.709 gamut compression are adapted from
+**Scope Views** and **Gamut Compress** in [Behappystudiox’s Resolve DCTL
+Toolkit](https://github.com/thehappycreative-dotcom/resolve-dctl-toolkit)
+([MIT license](licenses/resolve-dctl-toolkit.txt)). You can support the
+creator by [following thehappycreative](https://github.com/thehappycreative-dotcom)
+or starring the toolkit.
 
 ## License
 

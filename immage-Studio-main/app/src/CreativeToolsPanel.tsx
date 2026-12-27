@@ -14,6 +14,9 @@ import { PORTRAIT, PORTRAIT_KEYS, portraitAdjustments, portraitMaskName, type Po
 import { analysePortrait, type PortraitAnalysis } from "./portraitModel";
 
 type Props = {
+  filmEnabled: boolean;
+  onOpenFilm: () => void;
+  renderFilmControl: (id: string) => React.ReactNode;
   session: Session | null;
   disabled: boolean;
   onRecord: (ids: string[], label?: string) => void;
@@ -29,6 +32,7 @@ type Props = {
 const NO_PORTRAIT: Record<PortraitKey, number> = { skin: 0, face: 0, eyes: 0, iris: 0, teeth: 0 };
 
 export function CreativeToolsPanel({
+  filmEnabled, onOpenFilm, renderFilmControl,
   session, disabled, onRecord, onSyncMasks, onSelectMask, onOpenRemove,
   onOpenPickBest, onOpenHdr, onOpenAiModels, onStatus,
 }: Props) {
@@ -153,7 +157,7 @@ export function CreativeToolsPanel({
 
   const range = (label: string, value: number, min: number, max: number, onChange: (value: number) => void,
                  off = disabled || busy) => (
-    <label className="creative-range">
+    <label key={label} className="creative-range">
       <span>{label}</span>
       <input type="range" min={min} max={max} value={value} disabled={off} onChange={(event) => onChange(Number(event.target.value))} />
       <output>{value}</output>
@@ -164,11 +168,11 @@ export function CreativeToolsPanel({
     <PanelCard title={t("fields.creativeTools.title")} open={open} onToggle={() => setOpen((value) => !value)}
                className="creative-tools-card">
       <section className="creative-tools">
-        <p className="note-plain">{t("fields.creativeTools.lead")}</p>
         <div className="creative-tool-grid">
           <button className="btn small" disabled={disabled} onClick={onOpenHdr}>{t("fields.creativeTools.hdr")}</button>
           <button className="btn small" disabled={disabled} onClick={onOpenRemove}>{t("fields.creativeTools.remove")}</button>
-          <button className="btn small" disabled={disabled} onClick={openPortraits}>{t("fields.creativeTools.portraits")}</button>
+          <button className="btn small" disabled={disabled} aria-expanded={portraitsOpen}
+                  onClick={() => portraitsOpen ? setPortraitsOpen(false) : openPortraits()}>{t("fields.creativeTools.portraits")}</button>
           <button className="btn small" disabled={disabled} onClick={onOpenPickBest}>{t("fields.creativeTools.pickBest")}</button>
           <button className="btn small" disabled={disabled} onClick={onOpenAiModels}>{t("fields.creativeTools.onDeviceAi")}</button>
         </div>
@@ -183,6 +187,18 @@ export function CreativeToolsPanel({
             {portraitBusy && <p className="note-plain" role="status">{t("fields.creativeTools.portraitWorking")}</p>}
           </div>
         )}
+        <PanelHead title={t("app.panel.filmSimulation")}>
+          <button className="btn small" disabled={disabled} onClick={onOpenFilm}>{t("fields.creativeTools.filmSetup")}</button>
+        </PanelHead>
+        {!filmEnabled && <p className="note-plain">{t("fields.creativeTools.lead")}</p>}
+        <div>{renderFilmControl("sf_u4_amount")}</div>
+        <PanelHead title={t("fields.text.film.expand")} />
+        <div>
+          {renderFilmControl("sf_expand_on")}
+          {renderFilmControl("sf_expand_black")}
+          {renderFilmControl("sf_expand_white")}
+          {renderFilmControl("sf_expand_mode")}
+        </div>
         <PanelHead title={t("fields.creativeTools.studioLight")} />
         <p className="note-plain">{t("fields.creativeTools.studioLightHint")}</p>
         <div className="creative-presets" role="group" aria-label={t("fields.creativeTools.presets")}>

@@ -122,6 +122,9 @@ writeFileSync(out,
   + "Referent viewing LUT (LogC3 to Rec.709), Cullen Kelly Color\n"
   + "  source: https://cullenkellycolor.com/toolkit/referent\n"
   + "  AgX · Referent Hue follows the DarkNegs output look. No endorsement is implied.\n\n"
+  + "Resolve DCTL Toolkit by Behappystudiox: Scope Views and Gamut Compress\n"
+  + "  source: https://github.com/thehappycreative-dotcom/resolve-dctl-toolkit\n"
+  + readFileSync(join(app, "..", "licenses", "resolve-dctl-toolkit.txt"), "utf8") + "\n\n"
   + index.join("\n") + "\n" + bodies.join("\n")
   + (process.platform === "linux" && existsSync(webkitNotice) ? "\n\n" + readFileSync(webkitNotice, "utf8") : ""));
 const n = groups.reduce((s, [, l]) => s + l.length, 0);

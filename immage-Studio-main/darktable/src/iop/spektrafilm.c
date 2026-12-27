@@ -98,7 +98,7 @@
 #include "common/spektra_sim.h"
 
 #include "film_grade.h"
-DT_MODULE_INTROSPECTION(5, dt_iop_spektrafilm_params_t)
+DT_MODULE_INTROSPECTION(6, dt_iop_spektrafilm_params_t)
 
 /* Spatial-scale constants, micrometres on film unless noted (see the LUT
    module for the full rationale; these are shared with modify_roi_in() and
@@ -414,7 +414,11 @@ typedef struct dt_iop_spektrafilm_params_t
   gboolean grade_on;           // $DEFAULT: FALSE $DESCRIPTION: "grade over AgX"
   float grade_color;           // $MIN: 0.f $MAX: 100.f $DEFAULT: 100.f $DESCRIPTION: "film color"
   float grade_tone;            // $MIN: 0.f $MAX: 100.f $DEFAULT: 0.f $DESCRIPTION: "film tone"
-  float u4_amount;             // $MIN: 0.f $MAX: 1.f $DEFAULT: 0.f $DESCRIPTION: "U4 gamut compression"
+  float u4_amount;             // $MIN: 0.f $MAX: 1.f $DEFAULT: 0.f $DESCRIPTION: "Rec.709 gamut compression"
+  gboolean expand_on;          // $DEFAULT: FALSE $DESCRIPTION: "enable expand"
+  float expand_black;          // $MIN: -20.f $MAX: 30.f $DEFAULT: 0.f $DESCRIPTION: "black point"
+  float expand_white;          // $MIN: 30.f $MAX: 120.f $DEFAULT: 100.f $DESCRIPTION: "white point"
+  int expand_mode;             // $MIN: 0 $MAX: 1 $DEFAULT: 0 $DESCRIPTION: "color mode"
 } dt_iop_spektrafilm_params_t;
 
 /* one discovered profile: stock (= file base name), display name, stage */
@@ -926,14 +930,20 @@ int legacy_params(dt_iop_module_t *self,
                   int32_t *new_params_size,
                   int *new_version)
 {
-  if(old_version < 1 || old_version > 4) return 1;
+  if(old_version < 1 || old_version > 5) return 1;
 
   dt_iop_spektrafilm_params_t *n = calloc(1, sizeof(dt_iop_spektrafilm_params_t));
   if(!n) return 1;
   n->grade_color = 100.f;
+  n->expand_white = 100.f;
   *new_params = n;
   *new_params_size = sizeof(dt_iop_spektrafilm_params_t);
-  *new_version = 5;
+  *new_version = 6;
+  if(old_version == 5)
+  {
+    memcpy(n, old_params, offsetof(dt_iop_spektrafilm_params_t, expand_on));
+    return 0;
+  }
   if(old_version == 4)
   {
     memcpy(n, old_params, offsetof(dt_iop_spektrafilm_params_t, u4_amount));
@@ -1571,7 +1581,7 @@ void commit_params(dt_iop_module_t *self,
   dt_iop_spektrafilm_data_t *d = (dt_iop_spektrafilm_data_t *)piece->data;
   if(!d) return;
   d->p = *(dt_iop_spektrafilm_params_t *)p1;
-  if(d->p.grade_on || d->p.u4_amount > 0.f) piece->process_cl_ready = FALSE;
+  if(d->p.grade_on || d->p.u4_amount > 0.f || d->p.expand_on) piece->process_cl_ready = FALSE;
   /* Only the preview pipe reports status to the module banner; see the field's
      declaration. Re-set on every commit because a pipe can be rebuilt. */
   d->self = dt_pipe_is_preview(pipe) ? self : NULL;
@@ -2466,7 +2476,8 @@ void process(dt_iop_module_t *self,
 
   const dt_iop_order_iccprofile_info_t *const work_profile
       = dt_ioppr_get_pipe_work_profile_info(piece->pipe);
-  if(d && d->p.grade_on && d->p.grade_color == 0.f && d->p.grade_tone == 0.f && d->p.u4_amount == 0.f)
+  const gboolean expand = d && d->p.expand_on && (d->p.expand_black != 0.f || d->p.expand_white != 100.f);
+  if(d && d->p.grade_on && d->p.grade_color == 0.f && d->p.grade_tone == 0.f && d->p.u4_amount == 0.f && !expand)
   {
     _passthrough(in, out, w, oh, ow, ox, oy);
     return;
@@ -2862,14 +2873,14 @@ void process(dt_iop_module_t *self,
 
   const float peak = fmaxf(1.f, piece->pipe->output_headroom);
   dt_colormatrix_t to_709, from_709;
-  if(d->p.u4_amount > 0.f)
+  if(d->p.u4_amount > 0.f || expand)
   {
     dt_colormatrix_mul(to_709, work_profile->matrix_in_transposed, xyz_to_srgb_transposed);
     dt_colormatrix_mul(from_709, sRGB_to_xyz_transposed, work_profile->matrix_out_transposed);
   }
 #ifdef _OPENMP
 #pragma omp parallel for default(none) shared(plane)                                              \
-    shared(to_709, from_709) firstprivate(out, in, w, iw, ow, oh, ox, oy, wx, wy, d, work_profile, peak) schedule(static) num_threads(darktable.num_openmp_threads)
+    shared(to_709, from_709) firstprivate(out, in, w, iw, ow, oh, ox, oy, wx, wy, d, work_profile, peak, expand) schedule(static) num_threads(darktable.num_openmp_threads)
 #endif
   for(int y = 0; y < oh; y++)
     for(int x = 0; x < ow; x++)
@@ -2886,11 +2897,14 @@ void process(dt_iop_module_t *self,
       if(d->p.grade_on)
         immage_film_grade(base, o, work_profile->matrix_in[1],
                           d->p.grade_color / 100.f, d->p.grade_tone / 100.f, peak);
-      if(d->p.u4_amount > 0.f)
+      if(d->p.u4_amount > 0.f || expand)
       {
         dt_aligned_pixel_t rgb = { 0.f };
         dt_apply_transposed_color_matrix(o, to_709, rgb);
-        if(immage_u4(rgb, d->p.u4_amount))
+        const int compressed = immage_u4(rgb, d->p.u4_amount);
+        if(expand)
+          immage_expand(rgb, d->p.expand_black / 100.f, d->p.expand_white / 100.f, d->p.expand_mode);
+        if(compressed || expand)
           dt_apply_transposed_color_matrix(rgb, from_709, o);
         o[3] = base[3];
       }
@@ -5198,6 +5212,7 @@ static void _update_trouble_message(dt_iop_module_t *self)
 static void _preset_defaults(dt_iop_spektrafilm_params_t *p)
 {
   memset(p, 0, sizeof(*p));
+  p->expand_white = 100.f;
   p->print_contrast = 1.0f;
   p->print_gamma_r = p->print_gamma_g = p->print_gamma_b = 1.0f;
   /* deliberately 0.8, not the 0.89 $DEFAULT: the presets were authored against

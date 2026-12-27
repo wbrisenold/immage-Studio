@@ -102,6 +102,9 @@ export function filmSpecs(fields, stocks) {
   // brighter exposure into it (output_luminance_boost multiplies XYZ before
   // the compressor, spektra_sim.h) puts them there
   Object.assign(out.sf_gamut_compress, { with: { ...ON, sf_output_luminance_boost: 3 } });
+  out.sf_expand_on.with = { ...ON, sf_expand_black: 12 };
+  out.sf_expand_mode.with = { ...ON, sf_expand_on: 1, sf_expand_black: 12 };
+  out.sf_expand_black.with = out.sf_expand_white.with = { ...ON, sf_expand_on: 1 };
   // the coupler tail's weight is 0.03 by default, so 60% of the way up is
   // small against a 200 um tail; a 0.5 weight is a clear halo
   out.sf_couplers_tail_weight.values = [0.5];
