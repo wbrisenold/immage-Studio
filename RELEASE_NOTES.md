@@ -7,8 +7,12 @@ what Immage's update banner shows under Release Notes.
 
 Improvements
 
-- **Film Simulation:** Raise U4 Gamut Compression from zero to soften
-  extreme colors. The existing Gamut Compression switch stays independent.
+- **Diagnostic overlays:** Choose views by name, including Saturation
+  heatmap, Skin tone isolation and Gamut warning.
+- **Expand:** Set black and white points after applying a film look. Choose
+  Luminance to adjust brightness or RGB to adjust each channel separately.
+- **Creative tools:** Find Portraits, Studio Light, Rec.709 Gamut Compression
+  and Expand together below Basic. Film Color and Film Tone remain in Stock.
 - **Portraits:** Smooth skin, light faces, brighten eyes, define irises and
   whiten teeth with separate sliders in Creative tools. Each slider creates
   its own mask. Return it to zero to remove that mask.

@@ -37,15 +37,13 @@ export const SCOPE_MODES: [ScopeMode, string][] = [
   ["histogram", "Histogram"], ["waveform", "Waveform"], ["luma", "Luma waveform"], ["parade", "RGB Parade"],
   ["vectorscope", "Vectorscope"], ["split", "Waveform + Vectorscope"],
 ];
-const OVERLAY_MODES: [OverlayMode, string][] = [
-  ["off", "No overlay"], ["clipping", "Clipping"], ["falseColour", "False colour"],
-  ["saturation", "Saturation"], ["skin", "Skin tone"], ["neutral", "Neutral"],
-  ["u2Luminance", "U2 luminance"], ["u2Saturation", "U2 saturation"],
-  ["u2Hue", "U2 hue"], ["u2Skin", "U2 skin"], ["u2Clipping", "U2 clipping"],
-  ["u2Gamut", "U2 gamut"], ["u2Red", "U2 red"], ["u2Green", "U2 green"],
-  ["u2Blue", "U2 blue"], ["u2WarmCool", "U2 warm/cool"],
+const SPACE_OVERLAYS: OverlayMode[] = [
+  "u2Luminance", "u2Saturation", "u2Hue", "u2Skin", "u2Clipping",
+  "u2Gamut", "u2Red", "u2Green", "u2Blue", "u2WarmCool",
 ];
-const U2_MODES = new Set<OverlayMode>(OVERLAY_MODES.slice(6).map(([mode]) => mode));
+const OVERLAY_MODES: OverlayMode[] = [
+  "off", "clipping", "falseColour", "saturation", "skin", "neutral", ...SPACE_OVERLAYS,
+];
 
 // the histogram, or another of darktable's scopes chosen from the corner
 // menu. on the histogram, dragging sideways in a region moves its Basic
@@ -274,12 +272,12 @@ export function ScopeMenu({ scope: s, onChange }: {
              <button key={m} className={m === s.mode ? "on" : ""} onClick={() => onChange({ mode: m })}>{fieldText(label)}</button>
            ))}
            <span className="tool-kind">{t("fields.scope.overlayTitle")}</span>
-           {OVERLAY_MODES.map(([mode]) => (
+           {OVERLAY_MODES.map((mode) => (
              <button key={mode} className={mode === s.overlay ? "on" : ""} onClick={() => onChange({ overlay: mode })}>
                {overlayLabel(mode)}
              </button>
            ))}
-           {U2_MODES.has(s.overlay) && <>
+           {SPACE_OVERLAYS.includes(s.overlay) && <>
              <span className="tool-kind">{t("fields.scope.workingSpace")}</span>
              {seg<U2WorkingSpace>([
                ["rec709", t("fields.scope.rec709")],

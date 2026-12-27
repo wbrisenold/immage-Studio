@@ -131,8 +131,10 @@ rating. Other supported RAWs keep their separate denoised DNGs.
 
 ## Creative tools
 
-Use the **Creative tools** card in **Adjustments** for model-backed editing
-tools and photo selection.
+Open **Creative tools** directly below **Basic** in **Adjustments**.
+It groups Portraits, Studio Light, [Rec.709 gamut compression](film-simulation.md#soften-extreme-colors)
+and [Expand](film-simulation.md#set-black-and-white-points-after-the-film-look).
+Select **Set up film** to choose a stock before using gamut compression or Expand.
 
 ### Light a subject with Studio Light
 

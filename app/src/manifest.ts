@@ -22,7 +22,7 @@ import { CZ_CATMULL_ROM, CZ_HUE, CZ_MAX_NODES, czDefaultPoints, czMinNodes, type
 import { fromNodes, toNodes } from "./colorequal";
 import { cbHueTrack, displayHue } from "./colorgrading";
 import { FILM_BW, FILM_COLOR, NEG_RANGES } from "./negadoctor";
-import { DIFFUSION_FILTERS, filmPackValues, SF_FIELDS, SF_PACK_FIELDS, sfId } from "./spektrafilm";
+import { filmPackValues, SF_FIELDS, SF_PACK_FIELDS, sfId } from "./spektrafilm";
 import { PLACE_BOOST, PLACE_FIELDS, PLACE_FIRST, PLACE_MAX, PLACEMENT_OP, ROMAN, ZONE_GRAY,
          placeIds } from "./zones";
 
@@ -2288,9 +2288,9 @@ export const panels: Panel[] = [
           ? { id: sfId(x.field), label: x.label, kind: "toggle", min: 0, max: 1, step: 1,
               format: (v) => (v ? "on" : "off"), note: x.note }
           : x.menu
-          ? { id: sfId(x.field), label: x.label, kind: "choice", menu: true, min: 0, max: 3, step: 1,
-              options: DIFFUSION_FILTERS, note: x.note,
-              format: (v) => DIFFUSION_FILTERS.find(([, n]) => n === v)?.[0] ?? "" }
+          ? { id: sfId(x.field), label: x.label, kind: "choice", menu: true, min: x.min, max: x.max, step: 1,
+              options: x.menu, note: x.note,
+              format: (v) => x.menu?.find(([, n]) => n === v)?.[0] ?? "" }
           : { id: sfId(x.field), label: x.label, min: x.min, max: x.max, step: x.step, note: x.note,
               readsPast: x.soft || x.field.endsWith("_hash"),
               format: (x.signed ? signed : plain)(x.digits, x.unit ?? "") }),

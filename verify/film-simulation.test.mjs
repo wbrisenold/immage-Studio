@@ -117,6 +117,12 @@ test("Referent Hue + AgX with independent Spektrafilm color and tone", { timeout
     assert.equal(m.spektrafilm.params.grade_color, 100);
     assert.equal(m.spektrafilm.params.grade_tone, 0);
     assert.equal(m.spektrafilm.params.u4_amount, 0);
+    assert.equal(s.values.sf_expand_white, 100);
+    assert.ok((await render({ sf_expand_black: 12, sf_expand_white: 91 })).equals(color));
+    const luminance = await render({ sf_expand_on: 1 });
+    assert.ok(!luminance.equals(color));
+    assert.ok(!(await render({ sf_expand_mode: 1 })).equals(luminance));
+    assert.ok((await render({ sf_expand_on: 0 })).equals(color));
     assert.ok(!(await render({ sf_u4_amount: 1 })).equals(color));
     assert.ok((await render({ sf_u4_amount: 0 })).equals(color));
     assert.ok(differs(color, base) > .5, "the stock changes colors");
@@ -126,12 +132,15 @@ test("Referent Hue + AgX with independent Spektrafilm color and tone", { timeout
     const clip = makeClip(new Set(["film"]), s.values, undefined, []);
     assert.equal(clip.values.profile, AGX_REFERENT);
     assert.equal(clip.values.sf_u4_amount, .5);
+    assert.equal(clip.values.sf_expand_white, 91);
     await s.close();
     s = await reopen();
     assert.equal(s.values.profile, AGX_REFERENT);
     assert.equal(s.values.sf_grade_color, 72);
     assert.equal(s.values.sf_grade_tone, 40);
     assert.equal(s.values.sf_u4_amount, .5);
+    assert.equal(s.values.sf_expand_black, 12);
+    assert.equal(s.values.sf_expand_mode, 1);
     assert.ok((await state()).agx.enabled);
     const out = join(dir, "grade.tif");
     await request({ cmd: "export_hold", job: 309, imgids: [imgid] });

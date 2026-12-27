@@ -46,6 +46,15 @@ static void check_detail(void)
 
 int main(void)
 {
+  float black[] = {0.f, 0.f, 0.f};
+  immage_expand(black, -.1f, .9f, 0);
+  assert(fabsf(black[0] - .01002283f) < 1e-6f && black[0] == black[2]);
+  float red[] = {1.f, 0.f, 0.f};
+  immage_expand(red, .3f, .3f, 0);
+  assert(red[0] == 0.f && red[1] == 0.f);
+  red[0] = 1.f;
+  immage_expand(red, .3f, .3f, 1);
+  assert(red[0] == 1.f && red[1] == 0.f);
   float edge[] = {1.f, .5f, -.4f};
   assert(!immage_u4(edge, 0.f) && edge[2] == -.4f);
   assert(immage_u4(edge, .5f) && fabsf(edge[2] + .2f) < 1e-6f);

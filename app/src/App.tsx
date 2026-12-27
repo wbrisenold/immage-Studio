@@ -11738,6 +11738,16 @@ export default function App() {
     </TetheringCard>}
   </>;
 
+  const renderFilmControl: React.ComponentProps<typeof FilmPanel>["renderControl"] = (id, override, onChange, value) => {
+    const c = { ...controlById.get(id)!, ...override };
+    const props = { control: c, value: value ?? values[id] ?? c.neutral ?? 0,
+                    neutral: session.current?.neutral[id] ?? c.neutral ?? 0,
+                    disabled: !current || !sfEnabled, values,
+                    onChange: onChange ?? ((v: number) => change(c, v)) };
+    return c.kind === "choice" ? <Choice key={id} {...props} />
+      : c.kind === "toggle" ? <Toggle key={id} {...props} /> : <Slider key={id} {...props} />;
+  };
+
   return (
     <CheckerViewer.Provider value={{ host: current && !grid && !cropping && !preview && !before && !holding
       && !sheet && !cellsPage && baMode === "off" && compare === null ? checkerHost : null,
@@ -12863,15 +12873,7 @@ export default function App() {
                        onPreset={(name) => void sfTurnOn(name)} onFilm={sfFilm} onPaper={sfPaper}
                        preview={(key) => previews.current!.get(key)}
                        onWant={(keys) => { wantedTiles.current = keys; requestTiles(); }} onHover={hoverTile}
-                       renderControl={(id, override, onChange, value) => {
-                         const c = { ...controlById.get(id)!, ...override };
-                         const props = { control: c, value: value ?? values[id] ?? c.neutral ?? 0,
-                                         neutral: session.current?.neutral[id] ?? c.neutral ?? 0,
-                                         disabled: !current, values,
-                                         onChange: onChange ?? ((v: number) => change(c, v)) };
-                         return c.kind === "choice" ? <Choice key={id} {...props} />
-                           : c.kind === "toggle" ? <Toggle key={id} {...props} /> : <Slider key={id} {...props} />;
-                       }} />
+                       renderControl={renderFilmControl} />
           )}
           {rightMode === "print" && !cropping && (
             <PrintPanel settings={printSettings} onSettings={setPrintSettings} available={printAvailable}
@@ -13062,7 +13064,8 @@ export default function App() {
                               ? t("fields.advanced.toneMapperNonRaw") : undefined} />
           )}
           {rightMode === "adjust" && !cropping && panels.filter((p) => !p.hidden && (p.id !== "transform" || editMode === "advanced") && (!p.showIf || editMode === "advanced" || p.showIf(values))).map((p) => (
-            <Profiler key={p.id} id={`panel.${p.id}`} onRender={perf.reactCommit}><PanelView editMode={editMode} sessionRevision={historyRev} onPeek={peekPanel} advancedEdits={photoAdvancedEdits?.counts.get(p.id) ?? 0} onAdvancedEdits={openEditingMode} pick={pick?.group === p.id ? pick : null} onPicked={searchPicked} photos={shown} instances={photoInstances} onJumpAdvanced={jumpToAdvanced} onAdvancedEdit={record} onToneMapperGuard={setTmWarning} onTurn={(how) => void turn(how)} panel={p} open={openPanels.has(p.id)} onToggle={(solo) => togglePanel(p.id, solo)}
+            <Fragment key={p.id}>
+            <Profiler id={`panel.${p.id}`} onRender={perf.reactCommit}><PanelView editMode={editMode} sessionRevision={historyRev} onPeek={peekPanel} advancedEdits={photoAdvancedEdits?.counts.get(p.id) ?? 0} onAdvancedEdits={openEditingMode} pick={pick?.group === p.id ? pick : null} onPicked={searchPicked} photos={shown} instances={photoInstances} onJumpAdvanced={jumpToAdvanced} onAdvancedEdit={record} onToneMapperGuard={setTmWarning} onTurn={(how) => void turn(how)} panel={p} open={openPanels.has(p.id)} onToggle={(solo) => togglePanel(p.id, solo)}
                        values={values} session={session.current} disabled={!current} onChange={change}
                        detailLoupe={p.id === "detail" ? renderLoupe("detail") : undefined}
                        presenceLoupe={p.id === "basic" ? renderLoupe("presence") : undefined}
@@ -13122,34 +13125,38 @@ export default function App() {
                          baseStale.current = true;
                          session.current.bypass("colorequal", true);
                        } : undefined} /></Profiler>
+            {p.id === "basic" && editMode === "simple" && (
+              <CreativeToolsPanel
+                session={session.current}
+                disabled={!current || aiBusy || generativeBusy}
+                filmEnabled={sfEnabled}
+                onOpenFilm={() => showRight("film")}
+                renderFilmControl={renderFilmControl}
+                onRecord={record}
+                onSyncMasks={syncMasks}
+                onSelectMask={(name) => {
+                  setMaskSel(name);
+                  setShapeSel(0);
+                }}
+                onOpenRemove={() => showRight("heal", true)}
+                onOpenPickBest={() => window.dispatchEvent(new CustomEvent("auto-cull-open", { detail: { preset: "both" } }))}
+                onOpenHdr={() => {
+                  const selected = imagesRef.current
+                    .filter((photo) => selectionRef.current.has(photo.imgid))
+                    .map(originalOf);
+                  const list = hdrBrackets(selected.length ? selected : currentEntry ? [originalOf(currentEntry)] : []);
+                  if (list.length > 1) setHdrMerging(list);
+                  else setStatus(t("app.status.hdrNeedBrackets"));
+                }}
+                onOpenAiModels={() => {
+                  setPrefsCard("ai-models");
+                  setPrefsOpen("general");
+                }}
+                onStatus={setStatus}
+              />
+            )}
+            </Fragment>
           ))}
-          {rightMode === "adjust" && !cropping && editMode === "simple" && (
-            <CreativeToolsPanel
-              session={session.current}
-              disabled={!current || aiBusy || generativeBusy}
-              onRecord={record}
-              onSyncMasks={syncMasks}
-              onSelectMask={(name) => {
-                setMaskSel(name);
-                setShapeSel(0);
-              }}
-              onOpenRemove={() => showRight("heal", true)}
-              onOpenPickBest={() => window.dispatchEvent(new CustomEvent("auto-cull-open", { detail: { preset: "both" } }))}
-              onOpenHdr={() => {
-                const selected = imagesRef.current
-                  .filter((photo) => selectionRef.current.has(photo.imgid))
-                  .map(originalOf);
-                const list = hdrBrackets(selected.length ? selected : currentEntry ? [originalOf(currentEntry)] : []);
-                if (list.length > 1) setHdrMerging(list);
-                else setStatus(t("app.status.hdrNeedBrackets"));
-              }}
-              onOpenAiModels={() => {
-                setPrefsCard("ai-models");
-                setPrefsOpen("general");
-              }}
-              onStatus={setStatus}
-            />
-          )}
           {rightMode === "adjust" && !cropping && editMode === "advanced" && (
             <AdvancedGroup id={TECHNICAL_ID} title={t("app.panel.technical")} photos={shown} session={session.current} revision={historyRev} record={record} pick={pick?.group === TECHNICAL_ID ? pick : null} onPicked={searchPicked} open={openPanels.has(TECHNICAL_ID)} onToggle={(solo) => togglePanel(TECHNICAL_ID, solo)} />
           )}

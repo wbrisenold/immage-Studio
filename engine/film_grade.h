@@ -4,7 +4,28 @@
 #pragma once
 #include <math.h>
 
-// U4 in linear Rec.709. Distance 0.80 starts the shoulder, 1.40 maps to 1.
+// DarkNegs Film Expand, in display-encoded sRGB after the film look.
+static inline void immage_expand(float *rgb, float black, float white, int per_channel)
+{
+  const float span = fmaxf(1e-6f, white - black);
+  float display[3];
+  for(int i = 0; i < 3; i++)
+  {
+    const float v = fminf(1.f, fmaxf(0.f, rgb[i]));
+    display[i] = v <= .0031308f ? 12.92f*v : 1.055f*powf(v, 1.f/2.4f) - .055f;
+  }
+  const float y = .2126f*display[0] + .7152f*display[1] + .0722f*display[2];
+  const float target = fminf(1.f, fmaxf(0.f, (y - black) / span));
+  for(int i = 0; i < 3; i++)
+  {
+    const float mapped = per_channel ? (display[i] - black) / span
+                                    : (y <= 1e-8f ? target : display[i] * target / y);
+    const float v = fminf(1.f, fmaxf(0.f, mapped));
+    rgb[i] = v <= .04045f ? v / 12.92f : powf((v + .055f) / 1.055f, 2.4f);
+  }
+}
+
+// Gamut compression in linear Rec.709. Distance 0.80 starts the shoulder, 1.40 maps to 1.
 // Return false for an exact bypass, including the working-space round trip.
 static inline int immage_u4(float *rgb, float amount)
 {

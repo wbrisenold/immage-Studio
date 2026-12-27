@@ -133,17 +133,30 @@ so sliders can lag behind your drags.
 ## Soften extreme colors
 
 1. Open **Film simulation** and select **Convert to Film** if needed.
-2. Expand **Darkroom**, then **Color science**.
-3. Raise **U4 Gamut Compression** while watching
+2. Return to **Adjustments** and open **Creative tools** below **Basic**.
+3. Raise **Rec.709 Gamut Compression** while watching
    saturated areas such as neon signs. Zero leaves the film result unchanged.
    At 1.00 you get the full correction.
 
 The separate **Gamut Compression** switch controls the film simulator’s own
-compression. U4 runs after it and uses a threshold of 0.80 and reach of 1.40.
+compression. The Rec.709 slider runs after it and uses a threshold of 0.80 and reach of 1.40.
 
-![U4 Gamut Compression set to 0.66 in Darkroom](images/u4-gamut.png)
+![Rec.709 Gamut Compression set to 0.66 and Expand enabled in Creative tools](images/rec709-gamut.png)
 
 Photo: NASA, astronaut Eileen Collins.
+
+## Set black and white points after the film look
+
+1. Open **Film simulation** and select **Convert to Film** if needed.
+2. Return to **Adjustments → Creative tools** and turn on **Enable Expand**.
+3. Raise **Black Point** to deepen shadows or lower it below zero to lift
+   them. Lower **White Point** to brighten highlights or raise it above
+   100% to soften them.
+4. Choose **Luminance** under **Color Mode** to keep channel proportions
+   until a channel clips. Choose **RGB** to stretch each channel separately.
+
+Expand starts off. The neutral points are 0% black and 100% white.
+Turn it off to compare the result without losing your settings.
 
 ## Export a positive to the library
 
