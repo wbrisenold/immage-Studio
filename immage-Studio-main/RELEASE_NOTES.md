@@ -28,6 +28,8 @@ Improvements
 
 Bug fixes
 
+- **Portraits:** Fixed an error that stopped the face model from loading
+  when you moved a portrait slider.
 - Linux: Immage now opens the editor even if you close the launch terminal
   while the splash screen is visible.
 

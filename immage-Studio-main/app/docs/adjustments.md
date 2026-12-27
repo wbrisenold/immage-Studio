@@ -159,6 +159,10 @@ Adjust skin, face lighting, eyes and teeth separately with the included models.
    teeth** as needed. Each slider creates a separate mask.
 4. Return a slider to zero to remove its mask and effect.
 
+![Portraits with Brighten eyes, Define irises and Whiten teeth applied](images/portrait-retouch.png)
+
+Photo: NASA, astronaut Eileen Collins.
+
 ### Open the other model-backed tools
 
 - **HDR** opens HDR Merge for the selected RAW brackets. HDR export remains

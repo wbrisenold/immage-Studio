@@ -30,6 +30,12 @@ and Linux. **All builds are alpha; bugs are expected.**
 
 <a href="app/docs/images/workspace.png"><img src="app/docs/images/workspace.png" width="960" alt="Immage editing a photo"></a>
 
+| [Portrait retouching](app/docs/adjustments.md#retouch-a-portrait) | [U4 gamut compression](app/docs/film-simulation.md#soften-extreme-colors) |
+| --- | --- |
+| [![Eye and teeth adjustments](app/docs/images/portrait-retouch.png)](app/docs/images/portrait-retouch.png) | [![U4 in Film simulation](app/docs/images/u4-gamut.png)](app/docs/images/u4-gamut.png) |
+
+Photo: NASA, astronaut Eileen Collins.
+
 ## What you can do
 
 - **Edit** with familiar tone, color, detail, and lens tools, or switch to
