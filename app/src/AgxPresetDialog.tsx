@@ -28,7 +28,7 @@ export function AgxPresetLoader({ ready, photo, onPick, onStatus }: {
     const sync = () => void syncOwnAgxPresets().then((lost) => {
       synced = true;
       if (live && lost.length) status.current(t("dialogs.agx.defaultReset", { name: lost.join(", ") }));
-    }, (e) => { if (synced) console.error("AgX presets:", e); });
+    }, (e) => { if (synced) status.current(t("dialogs.agx.presetError", { error: String(e) })); });
     if (!synced) sync();
     window.addEventListener("immage:module-presets-changed", sync);
     return () => { live = false; window.removeEventListener("immage:module-presets-changed", sync); };

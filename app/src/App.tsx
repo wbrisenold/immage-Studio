@@ -1,11 +1,12 @@
 
 import { AgxPresetLoader } from "./AgxPresetDialog";
-import { getLibraryLayout, setLibraryLayout, settings } from "./settings";
+import { getLibraryLayout, setLibraryLayout, settings, setStatusHandler as settingsSetStatusHandler } from "./settings";
 import { LibraryLayoutToggle } from "./LibraryLayoutToggle";
 import { type LibraryNavigation } from "./useJustifiedFilmstrip";
 import { FOLDER_PATTERN, folderPath } from "./exportTokens";
 import { FolderEdits } from "./folderEdits";
-import { useAgxProfiles } from "./agxProfiles";
+import { useAgxProfiles, setStatusHandler as agxSetStatusHandler } from "./agxProfiles";
+import { type OmTransport, useOmPairing } from "./TetheringPrefs";
 import { AGX_REFERENT, filmGrade, profileSelection, AGX_USER_FIRST, agxRuns, isAgxProfile, isColorBalanceProfile, moduleName, TM_AGX, TONE_MAPPER_ALL_OPS, TONE_MAPPER_OPS } from "./manifest";
 
 
@@ -73,7 +74,7 @@ import { CanvasFrames, FrameGeneration, layerStyle, placeCanvas, resizeCanvas } 
 import { easeZoom, ZOOM_EASE, KEY_ZOOMS, type Placement, type Zoom } from "./zoom";
 import { Session, colorProfiles, framePlace, instanceKey, mapOpOf, type AdvancedState, type Frame, type InstanceEntry, type HistoryItem, type ModuleState, type View } from "./session";
 import { editGroup, finishAside, pushAside, pushBatchStep, startsEditStep, truncateRedo, type AsideStep } from "./undoStack";
-import { startAssistantLive, type Bridge as AssistantBridge, type BusyReason } from "./assistantLive";
+import { startAssistantLive, type Bridge as AssistantBridge, type BusyReason, setStatusHandler as assistantSetStatusHandler } from "./assistantLive";
 import { AUTO_TONE_IDS, autoExposure, autoTone, type SceneKey } from "./autoTone";
 
 import { type ClipShow, type Histogram, type ScopeSettings } from "./histogram";
@@ -217,7 +218,9 @@ const gphotoDeviceKey = ({ model, port }: GphotoDevice) => JSON.stringify([model
 import { OmPreview } from "./OmPreview";
 import { ShutterButton } from "./ShutterButton";
 import { TetheringCard, type TetheringSection } from "./TetheringCard";
-import { useOmPairing, type OmTransport } from "./TetheringPrefs";
+
+import { useTethering } from "./useTethering";
+
 import { defaultReviewDuration, saveDefaultReviewDuration, ShootingSessions, useShootingSessions, type RollCalibration, type ShootingSession } from "./ShootingSessions";
 import { buildRollCalibration, calibrationApplyPlan, isReference, referenceMissing, type ReferenceFrame } from "./rollCalibration";
 import { formatDate, formatNumber, t, t as translate } from "./i18n";
@@ -425,11 +428,16 @@ export default function App() {
   const keepStatusUntil = useRef(0);
   const setStatus = useCallback((s: React.SetStateAction<string>) => {
     if (typeof s === "string" && isEngineExit(s) && performance.now() < quietUntil.current) {
-      console.warn(s);
+      setStatusRaw(s);
       return;
     }
     setStatusRaw(s);
     setStatusStamp((n) => n + 1);
+    if (typeof s === "string") {
+      settingsSetStatusHandler((str) => setStatusRaw(str));
+      agxSetStatusHandler((str) => setStatusRaw(str));
+      assistantSetStatusHandler((str) => setStatusRaw(str));
+    }
   }, []);
   const [morfPhotoFallback, setMorfPhotoFallback] = useState<
     { path: string } | { reason: string; fallback?: "immich" | "local" } | { immichReason: string } | null
@@ -3121,7 +3129,7 @@ export default function App() {
     if (!s) return;
     void s.rereadAgxProfile().then((read) => {
       if (read && session.current === s) setValues({ ...s.values });
-    }, (e) => console.error("AgX profile:", e));
+    }, (e) => setStatus(t("app.agxProfileError", { error: String(e) })));
   }, [agxRevision]);
   // the grid keeps the edited photo open, so no close queues its culling
   // preview: queue it here once its edits are saved (editedPreviews.ts)
@@ -4828,7 +4836,7 @@ export default function App() {
         }
       } catch (error) {
         if (!active()) return;
-        console.warn("Capture folder watch", error);
+        setStatus(t("app.captureFolderWatchFailed", { error: String(error) }));
         setStatus(t("app.library.captureWatchFailed"));
         delay = 5000;
       } finally {

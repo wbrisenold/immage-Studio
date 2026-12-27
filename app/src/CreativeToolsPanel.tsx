@@ -12,11 +12,13 @@ import { t } from "./i18n";
 import { STUDIO_PRESETS, studioLightAdjustments, type StudioPreset } from "./studioLight";
 import { PORTRAIT, PORTRAIT_KEYS, portraitAdjustments, portraitMaskName, type PortraitKey } from "./portrait";
 import { analysePortrait, type PortraitAnalysis } from "./portraitModel";
+import type { Control } from "./manifest";
 
 type Props = {
   filmEnabled: boolean;
   onOpenFilm: () => void;
-  renderFilmControl: (id: string) => React.ReactNode;
+  renderFilmControl: (id: string, override?: Partial<Control>, onChange?: (v: number) => void,
+                      value?: number) => React.ReactNode;
   session: Session | null;
   disabled: boolean;
   onRecord: (ids: string[], label?: string) => void;
